@@ -74,7 +74,7 @@ class ReminderAlarmActivity : ComponentActivity() {
     @Deprecated("Allows the user to dismiss the full-screen alarm cleanly.")
     override fun onBackPressed() {
         stopAlarmFeedback()
-        finish()
+        super.onBackPressed()
     }
 
     private fun startAlarmFeedback() {

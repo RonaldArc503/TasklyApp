@@ -1,5 +1,7 @@
 package com.ronaldcolocho.taskly.ui.screen.music
 
+import androidx.activity.compose.BackHandler
+
 // ─────────────────────────────────────────────────────────────────────────────
 //  MusicPlayerScreen.kt  —  Diseño "Marea"
 //  SOLO UI: no modifica ViewModels, repositorios, servicios ni lógica de audio.
@@ -197,7 +199,7 @@ fun MusicPlayerScreen(
     actionsViewModel: MusicTrackActionsViewModel = hiltViewModel()
 ) {
     val playerState by audioController.state.collectAsStateWithLifecycle()
-    val showLyrics by lyricsViewModel.showing.collectAsStateWithLifecycle()
+    val lyricsSelected by lyricsViewModel.showing.collectAsStateWithLifecycle()
     val lyricsState by lyricsViewModel.state.collectAsStateWithLifecycle()
     val favorites by favoritesViewModel.favorites.collectAsStateWithLifecycle()
     val savingFavorite by favoritesViewModel.saving.collectAsStateWithLifecycle()
@@ -253,7 +255,9 @@ fun MusicPlayerScreen(
     val animTertiary  by animateColorAsState(trackPalette.tertiary, tween(650), label = "tertiary")
     val animGlow      by animateColorAsState(trackPalette.glow, tween(650), label = "glow")
     val lyricsAccent = lyricsTextAccent(animPrimary, background, onSurface)
-    val currentLyricsState = if (lyricsState.trackId == trackId) lyricsState else MusicLyricsState(trackId, loading = true)
+    val currentLyricsState = lyricsState.takeIf { it.trackId == playerState.currentTrack?.id }
+    val readableLyrics = currentLyricsState?.readableLyrics
+    val showLyrics = lyricsSelected && readableLyrics != null
 
     // ── Visual effects state ──────────────────────────────────
     val currentEffect by audioController.visualEffect.collectAsStateWithLifecycle()
@@ -278,12 +282,22 @@ fun MusicPlayerScreen(
         }
     }
     var showEffectsSheet by remember { mutableStateOf(false) }
-    var showSleepTimer by remember { mutableStateOf(false) }
 
     // ── Queue bottom sheet ────────────────────────────────────
     var showQueue by remember { mutableStateOf(false) }
+    var addingQueueSongs by remember { mutableStateOf(false) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
+
+    if (addingQueueSongs) {
+        val backToQueue = {
+            addingQueueSongs = false
+            showQueue = true
+        }
+        BackHandler(onBack = backToQueue)
+        MusicDiscoverScreen(audioController, onBack = backToQueue, queuePicker = true)
+        return
+    }
 
     BoxWithConstraints(
         modifier = Modifier
@@ -321,8 +335,8 @@ fun MusicPlayerScreen(
                 surface        = surface,
                 accent         = lyricsAccent,
                 showingLyrics  = showLyrics,
-                hasTrack       = playerState.currentTrack != null,
-                translation    = if (showLyrics) currentLyricsState.translation else null,
+                lyricsAvailable = readableLyrics != null,
+                translation    = if (showLyrics) currentLyricsState?.translation else null,
                 onBack         = onNavigateBack,
                 onLyricsChange = lyricsViewModel::setShowing,
                 onTranslate    = lyricsViewModel::toggleTranslation,
@@ -361,12 +375,13 @@ fun MusicPlayerScreen(
             ) {
                 val coverSize = minOf(maxWidth * 0.72f, 290.dp, maxHeight)
 
-                if (showLyrics && playerState.currentTrack != null) {
+                if (showLyrics) {
                     androidx.compose.runtime.key(trackId) {
                         MusicLyricsPane(
-                            state = currentLyricsState,
+                            lyrics = readableLyrics,
+                            translation = currentLyricsState?.translation,
                             positionMs = playerState.currentTimeMs, isPlaying = playerState.playing, animationMode = lyricsAnimation, onSurface = onSurface, secondary = secondary,
-                            accent = lyricsAccent, onRetry = lyricsViewModel::retry
+                            accent = lyricsAccent
                         )
                     }
                 } else MareaAlbumArt(
@@ -396,8 +411,10 @@ fun MusicPlayerScreen(
                 feedbackMessage?.let { MusicPlayerFeedback(it, animPrimary, Modifier.padding(top = 10.dp)) }
                 HorizontalDivider(color = secondary.copy(alpha = 0.2f))
             } else {
-                MusicLyricsPreview(currentLyricsState, playerState.currentTimeMs, lyricsAccent) {
-                    lyricsViewModel.setShowing(true)
+                if (readableLyrics != null) {
+                    MusicLyricsPreview(readableLyrics, playerState.currentTimeMs, lyricsAccent) {
+                        lyricsViewModel.setShowing(true)
+                    }
                 }
                 Spacer(Modifier.height(8.dp))
             }
@@ -471,8 +488,16 @@ fun MusicPlayerScreen(
                 )
             }
             if (!showLyrics) {
-                MusicPlayerToolRow(playerState.currentTrack, playerState.sleepTimerEndAt != null, secondary, lyricsAccent,
-                    onEffects = { showEffectsSheet = true }, onSleepTimer = { showSleepTimer = true })
+                MusicPlayerToolRow(
+                    playerState.currentTrack, playerState.sleepTimerDurationMs, secondary, lyricsAccent,
+                    onEffects = { showEffectsSheet = true },
+                    onSleepTimer = {
+                        audioController.cycleSleepTimer()
+                        if (audioController.state.value.sleepTimerDurationMs == null) {
+                            feedbackMessage = "Temporizador apagado"
+                        }
+                    }
+                )
                 playerState.nextTrack?.let { next ->
                     Spacer(Modifier.height(4.dp))
                     MusicPlayerUpNext(next, surface, onSurface, secondary, animPrimary, animTertiary) { showQueue = true }
@@ -481,39 +506,31 @@ fun MusicPlayerScreen(
         }
     }
 
-    if (showSleepTimer) {
-        SleepTimerDialog(
-            active = playerState.sleepTimerEndAt != null,
-            onSet = { minutes ->
-                audioController.startSleepTimer(minutes * 60_000L)
-                showSleepTimer = false
-            },
-            onCancel = {
-                audioController.cancelSleepTimer()
-                showSleepTimer = false
-            },
-            onDismiss = { showSleepTimer = false }
-        )
-    }
-
     // Queue bottom sheet
     if (showQueue) {
         ModalBottomSheet(
             onDismissRequest = { showQueue = false },
             sheetState       = sheetState,
-            containerColor   = surface,
+            containerColor   = background,
             shape            = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
         ) {
             EditableMusicQueue(
-                tracks           = playerState.tracks,
-                currentId        = playerState.currentTrack?.id,
-                shuffleEnabled   = playerState.shuffleModeEnabled,
+                playback = playerState,
+                surface = surface,
+                onSurface = onSurface,
+                secondary = secondary,
+                accent = lyricsAccent,
                 onSelect = { id ->
                     audioController.skipToQueueItem(id)
                     scope.launch { sheetState.hide() }.invokeOnCompletion { showQueue = false }
                 },
                 onReorder = audioController::reorderQueue,
-                onRemove = audioController::removeFromQueue
+                onRemove = audioController::removeFromQueue,
+                onShuffle = audioController::shuffleUpcoming,
+                onAdd = {
+                    showQueue = false
+                    addingQueueSongs = true
+                }
             )
         }
     }
@@ -564,7 +581,7 @@ private fun MareaTopBar(
     surface: Color,
     accent: Color,
     showingLyrics: Boolean,
-    hasTrack: Boolean,
+    lyricsAvailable: Boolean,
     translation: MusicLyricsTranslation?,
     onBack: () -> Unit,
     onLyricsChange: (Boolean) -> Unit,
@@ -578,7 +595,7 @@ private fun MareaTopBar(
         Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
             Row(Modifier.clip(CircleShape).background(surface).padding(3.dp).selectableGroup()) {
                 MareaModeTab("Música", !showingLyrics, true, accent, secondary, "music_player_music_tab") { onLyricsChange(false) }
-                MareaModeTab("Letra", showingLyrics, hasTrack, accent, secondary, "music_lyrics_toggle") { onLyricsChange(true) }
+                MareaModeTab("Letra", showingLyrics, lyricsAvailable, accent, secondary, "music_lyrics_toggle") { onLyricsChange(true) }
             }
         }
         if (translation != null) {
@@ -616,7 +633,11 @@ private fun MareaModeTab(
     Box(Modifier.clip(CircleShape).background(if (selected) accent else Color.Transparent)
         .selectable(selected, enabled = enabled, role = Role.Tab, onClick = onClick)
         .height(42.dp).padding(horizontal = 14.dp).testTag(tag), contentAlignment = Alignment.Center) {
-        val tint = if (selected) accent.controlContentColor() else secondary
+        val tint = when {
+            !enabled -> secondary.copy(alpha = 0.45f)
+            selected -> accent.controlContentColor()
+            else -> secondary
+        }
         Text(label, style = MareaContextStyle.copy(fontSize = 13.sp), color = tint, maxLines = 1)
     }
 }
@@ -3337,7 +3358,7 @@ private fun MareaWaveformSeekBar(
     }
 }
 
-private fun formatMs(ms: Long): String {
+internal fun formatMs(ms: Long): String {
     if (ms <= 0L) return "0:00"
     val totalSeconds = ms / 1000
     val m = totalSeconds / 60

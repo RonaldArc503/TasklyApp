@@ -33,6 +33,7 @@ import com.ronaldcolocho.taskly.domain.usecase.chat.GetOlderMessagesUseCase
 import com.ronaldcolocho.taskly.domain.usecase.chat.GetNewerMessagesUseCase
 import com.ronaldcolocho.taskly.domain.usecase.chat.GetThreadMessagesUseCase
 import com.ronaldcolocho.taskly.domain.usecase.chat.GetRecentMessagesUseCase
+import com.ronaldcolocho.taskly.domain.usecase.chat.ObserveNetworkUseCase
 import com.ronaldcolocho.taskly.domain.usecase.chat.EnsureMessageSearchIndexesUseCase
 import com.ronaldcolocho.taskly.domain.usecase.chat.PinMessageUseCase
 import com.ronaldcolocho.taskly.domain.usecase.chat.SaveMessageUseCase
@@ -156,6 +157,7 @@ class ChatViewModel @Inject constructor(
     private val subscribeConversationReceiptsUseCase: SubscribeConversationReceiptsUseCase,
     private val updateDeliveredCursorUseCase: UpdateDeliveredCursorUseCase,
     private val updateReadCursorUseCase: UpdateReadCursorUseCase,
+    observeNetworkUseCase: ObserveNetworkUseCase,
     private val sendMessageUseCase: SendMessageUseCase,
     private val uploadAttachmentUseCase: UploadAttachmentUseCase,
     private val toggleReactionUseCase: ToggleReactionUseCase,
@@ -197,7 +199,7 @@ class ChatViewModel @Inject constructor(
     private val _savedFocusMessageId = MutableStateFlow<String?>(null)
     private val _messageSearch = MutableStateFlow(MessageSearchUiState())
     private val _receipts = MutableStateFlow<Map<String, ConversationReceipt>>(emptyMap())
-    private val _unreadBoundaryMessageId = MutableStateFlow<String?>(null)
+    private val recentIncomingAt = MutableStateFlow<Long?>(null)
     private val _playlistAddState = MutableStateFlow<PlaylistAddState>(PlaylistAddState.Idle)
     private val _voiceNoteSendState = MutableStateFlow(VoiceNoteSendState())
     private val _typingMap = MutableStateFlow<Map<String, Long>>(emptyMap())
@@ -213,6 +215,7 @@ class ChatViewModel @Inject constructor(
     private var lastDeliveredAtSent = 0L
     private var lastReadAtSent = 0L
     private var readCursorJob: Job? = null
+    private var pendingRead: VisibleRead? = null
     private var messageSearchJob: Job? = null
     private var messageNavigationJob: Job? = null
     private val indexedMessageIds = mutableSetOf<String>()
@@ -222,6 +225,7 @@ class ChatViewModel @Inject constructor(
 
     private val _uiState = MutableStateFlow<ChatUiState>(ChatUiState.Loading)
     val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
+    internal val isOnline = observeNetworkUseCase().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
     val drafts: StateFlow<List<AttachmentDraft>> = _drafts.asStateFlow()
     val conversations: StateFlow<List<ChatConversation>> = _conversations.asStateFlow()
     val playlistAddState: StateFlow<PlaylistAddState> = _playlistAddState.asStateFlow()
@@ -274,10 +278,6 @@ class ChatViewModel @Inject constructor(
 
         viewModelScope.launch {
             getProfileUseCase(id).collect { _myProfile.value = it }
-        }
-        viewModelScope.launch {
-            // Marcar como leído no debe bloquear ni colgar si no hay red.
-            // La lectura se confirma cuando un mensaje entrante llega a estar visible.
         }
         viewModelScope.launch {
             getRecentConversationsUseCase(id, FORWARD_CONVERSATION_LIMIT).collect { _conversations.value = it }
@@ -333,6 +333,7 @@ class ChatViewModel @Inject constructor(
             .onStart { emit(emptyList()) }
             .onEach { messages ->
                 val newestIncoming = messages.filter { it.senderId != id }.maxByOrNull(ChatMessage::createdAt)
+                recentIncomingAt.value = newestIncoming?.createdAt
                 if (newestIncoming != null && newestIncoming.createdAt > lastDeliveredAtSent) {
                     lastDeliveredAtSent = newestIncoming.createdAt
                     viewModelScope.launch {
@@ -353,17 +354,12 @@ class ChatViewModel @Inject constructor(
             conv to mergeVisibleMessages(recent, history, pending, deletedIds)
                 .filter { cutoff == null || it.createdAt > cutoff }
         }.combine(_receipts) { (conversation, messages), receipts ->
-            conversation to applyReceiptStatuses(conversation, messages, receipts, id)
-        }.onEach { (conversation, messages) ->
-            if (_unreadBoundaryMessageId.value == null && conversation.unreadCount > 0) {
-                val ownReadAt = _receipts.value[id]?.lastReadAt ?: 0L
-                val unread = if (ownReadAt > 0L) {
-                    messages.filter { it.senderId != id && it.createdAt > ownReadAt }
-                } else {
-                    messages.filter { it.senderId != id }.take(conversation.unreadCount)
-                }
-                _unreadBoundaryMessageId.value = unread.minByOrNull(ChatMessage::createdAt)?.id
-            }
+            Triple(
+                conversation,
+                applyReceiptStatuses(conversation, messages, receipts, id),
+                unreadBoundaryId(messages, id, conversation.unreadCount, receipts[id]?.lastReadAt ?: 0L)
+            )
+        }.onEach { (_, messages) ->
             val missingIndexes = messages.filter {
                 !it.isSearchIndexed && it.id !in indexedMessageIds &&
                     it.status != MessageStatus.SENDING && it.status != MessageStatus.FAILED
@@ -386,10 +382,9 @@ class ChatViewModel @Inject constructor(
             _otherParticipant,
             _replyTo,
             _editing,
-            _sendError,
-            _unreadBoundaryMessageId
+            _sendError
         ) { args ->
-            val (conv, messages) = args[0] as Pair<ChatConversation, List<ChatMessage>>
+            val (conv, messages, unreadBoundary) = args[0] as Triple<ChatConversation, List<ChatMessage>, String?>
             ChatUiState.Success(
                 conversation = conv,
                 currentUserId = id,
@@ -399,7 +394,7 @@ class ChatViewModel @Inject constructor(
                 replyTo = args[3] as? ChatMessage,
                 editing = args[4] as? ChatMessage,
                 sendError = args[5] as? String,
-                unreadBoundaryMessageId = args[6] as? String
+                unreadBoundaryMessageId = unreadBoundary
             )
         }
         .flowOn(Dispatchers.Default)
@@ -550,29 +545,39 @@ class ChatViewModel @Inject constructor(
     }
 
     fun jumpToUnreadBoundary() {
-        _unreadBoundaryMessageId.value?.let(::navigateToMessage)
+        (_uiState.value as? ChatUiState.Success)?.unreadBoundaryMessageId?.let(::navigateToMessage)
     }
 
     fun markVisibleMessages(messageIds: Set<String>) {
         val currentUserId = uid ?: return
-        val newestVisibleIncoming = (_uiState.value as? ChatUiState.Success)?.messages.orEmpty()
-            .filter { it.id in messageIds && it.senderId != currentUserId }
-            .maxByOrNull(ChatMessage::createdAt) ?: return
-        val newestLoadedIncoming = (_uiState.value as? ChatUiState.Success)?.messages.orEmpty()
-            .filter { it.senderId != currentUserId }
-            .maxByOrNull(ChatMessage::createdAt)
-        if (newestVisibleIncoming.createdAt <= lastReadAtSent) return
+        val state = _uiState.value as? ChatUiState.Success ?: return
+        val target = state.readFromViewport(
+            messageIds, lastReadAtSent, _receipts.value[currentUserId], recentIncomingAt.value
+        ) ?: return
+        pendingRead?.let { pending ->
+            if (pending.timestamp > target.timestamp ||
+                (pending.timestamp == target.timestamp && (pending.clearUnread || !target.clearUnread))
+            ) return
+        }
         readCursorJob?.cancel()
+        pendingRead = target
         readCursorJob = viewModelScope.launch {
-            delay(READ_CURSOR_DEBOUNCE_MS)
-            if (newestVisibleIncoming.createdAt <= lastReadAtSent) return@launch
-            updateReadCursorUseCase(
-                convId,
-                currentUserId,
-                newestVisibleIncoming.id,
-                newestVisibleIncoming.createdAt,
-                clearUnread = newestLoadedIncoming?.id == newestVisibleIncoming.id
-            ).onSuccess { lastReadAtSent = newestVisibleIncoming.createdAt }
+            try {
+                delay(READ_CURSOR_DEBOUNCE_MS)
+                repeat(3) { attempt ->
+                    if (attempt > 0) delay(1_000L)
+                    if (!target.clearUnread && target.timestamp <= lastReadAtSent) return@launch
+                    val result = updateReadCursorUseCase(
+                        convId, currentUserId, target.messageId, target.timestamp, target.clearUnread
+                    )
+                    if (result.isSuccess) {
+                        lastReadAtSent = maxOf(lastReadAtSent, target.timestamp)
+                        return@launch
+                    }
+                }
+            } finally {
+                if (pendingRead == target) pendingRead = null
+            }
         }
     }
 

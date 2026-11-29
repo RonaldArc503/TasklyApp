@@ -17,7 +17,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -27,7 +26,6 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -40,21 +38,25 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.LibraryMusic
@@ -65,44 +67,50 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Shuffle
-import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -118,20 +126,16 @@ import com.ronaldcolocho.taskly.audio.AudioPlayerController
 import com.ronaldcolocho.taskly.audio.AudioRepeatMode
 import com.ronaldcolocho.taskly.audio.AudioTrack
 import com.ronaldcolocho.taskly.audio.QueueResult
+import com.ronaldcolocho.taskly.domain.model.MediaDownloadState
 import com.ronaldcolocho.taskly.domain.model.MusicPlaylist
 import com.ronaldcolocho.taskly.domain.model.MusicTrack
+import com.ronaldcolocho.taskly.domain.model.normalizeMusicQuery
 import com.ronaldcolocho.taskly.ui.theme.BricolageGrotesque
-import com.ronaldcolocho.taskly.ui.theme.MareaAccentMint
-import com.ronaldcolocho.taskly.ui.theme.MareaAccentPurple
-import com.ronaldcolocho.taskly.ui.theme.MareaAccentWarm
-import com.ronaldcolocho.taskly.ui.theme.MareaBackgroundDark
 import com.ronaldcolocho.taskly.ui.theme.MareaBackgroundLight
-import com.ronaldcolocho.taskly.ui.theme.MareaOnPlayButton
 import com.ronaldcolocho.taskly.ui.theme.MareaOnSurfaceDark
 import com.ronaldcolocho.taskly.ui.theme.MareaOnSurfaceLight
 import com.ronaldcolocho.taskly.ui.theme.MareaSecondaryDark
 import com.ronaldcolocho.taskly.ui.theme.MareaSecondaryLight
-import com.ronaldcolocho.taskly.ui.theme.MareaSurfaceDark
 import com.ronaldcolocho.taskly.ui.theme.MareaSurfaceLight
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -142,7 +146,13 @@ import kotlin.math.roundToInt
 //  MareaPlaylistScreen — Pantalla de Playlist con diseño "Marea"
 // ─────────────────────────────────────────────────────────────────────────────
 
-enum class MareaSortOption(val label: String) {
+internal val PlaylistDetailAccent = Color(0xFFE9A78A)
+internal val PlaylistDetailAccentLight = Color(0xFF8B482D)
+internal val PlaylistDetailBackground = Color(0xFF0C1928)
+internal val PlaylistDetailSurface = Color(0xFF13283C)
+internal val PlaylistDetailBorder = Color(0xFF25435E)
+
+internal enum class MareaSortOption(val label: String) {
     ORIGINAL("Como las agregaste"),
     MOST_PLAYED("Más intensas primero"),
     SHORTEST("Más cortas primero"),
@@ -171,14 +181,12 @@ fun MareaPlaylistScreen(
     val savedNotice by viewModel.notice.collectAsStateWithLifecycle()
     val downloadStates by trackActions.downloadStates.collectAsStateWithLifecycle()
     val actionNotice by playlistActions.notice.collectAsStateWithLifecycle()
-    val trackNotice by trackActions.notice.collectAsStateWithLifecycle()
     var selectedTrack by remember { mutableStateOf<MusicTrack?>(null) }
     AddMusicToPlaylistDialog(selectedTrack, trackActions) { selectedTrack = null }
-    if (selectedTrack == null) MusicActionNotice(trackNotice, trackActions::clearNotice)
     MusicActionNotice(actionNotice, playlistActions::clearNotice)
 
     val isPlayingFromThisPlaylist = playerState.currentTrack?.let { current ->
-        tracks.any { it.id == current.id }
+        current.playlistId == viewModel.selectedPlaylistId && tracks.any { it.id == current.id }
     } == true
 
     // Detect system accessibility animation settings
@@ -196,42 +204,34 @@ fun MareaPlaylistScreen(
 
     // Theme tokens — Soft, muted, calm aesthetic colors (avoids harsh bright/neon tones)
     val darkTheme = isSystemInDarkTheme()
-    val background = if (darkTheme) MareaBackgroundDark else MareaBackgroundLight
-    val surface    = if (darkTheme) MareaSurfaceDark    else MareaSurfaceLight
+    val background = if (darkTheme) PlaylistDetailBackground else MareaBackgroundLight
+    val surface = if (darkTheme) PlaylistDetailSurface else MareaSurfaceLight
+    val outline = if (darkTheme) PlaylistDetailBorder else MareaSecondaryLight.copy(alpha = 0.25f)
     val onSurface  = if (darkTheme) MareaOnSurfaceDark  else MareaOnSurfaceLight
     val secondary  = if (darkTheme) MareaSecondaryDark  else MareaSecondaryLight
-    val lilac      = Color(0xFF8E80BA)  // Soft muted velvety lavender (replaces bright #B9A7FF)
-    val peach      = Color(0xFFD49B85)  // Soft warm terracotta-almond (replaces neon #FFC2A1)
+    val peach = if (darkTheme) PlaylistDetailAccent else PlaylistDetailAccentLight
     val mint       = Color(0xFF70A896)  // Soft muted sage/mint (replaces electric #8FF0CF)
-    val onAccent   = Color(0xFF0F2233)  // Deep readable dark navy
+    val onAccent = Color(0xFF351B10)
 
-    // Continuous monotonic time driven by frame clock for fluid living tide
-    var animTimeSec by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(animationsEnabled) {
-        if (!animationsEnabled) return@LaunchedEffect
-        var lastNanos = 0L
-        while (true) {
-            withFrameNanos { frameTimeNanos ->
-                if (lastNanos != 0L) {
-                    val dt = (frameTimeNanos - lastNanos) / 1_000_000_000f
-                    animTimeSec += dt.coerceIn(0f, 0.05f)
-                }
-                lastNanos = frameTimeNanos
-            }
-        }
-    }
-
-    // Dialog & Feedback state
     var showAdd by remember { mutableStateOf(false) }
+    var searchOpen by rememberSaveable(viewModel.selectedPlaylistId) { mutableStateOf(false) }
+    var searchQuery by rememberSaveable(viewModel.selectedPlaylistId) { mutableStateOf("") }
+    val searchFocus = remember { FocusRequester() }
     var feedbackMessage by remember { mutableStateOf<String?>(null) }
     var feedbackColor by remember { mutableStateOf(mint) }
 
     val favoriteTrackIds = remember(library.items) {
         library.items.filter { it.favorite }.mapTo(hashSetOf()) { it.track.id }
     }
+    val offlineTrackIds = remember(library.items) {
+        library.items.filter { it.availableOffline }.mapTo(hashSetOf()) { it.track.id }
+    }
+    val downloadedCount = remember(tracks, offlineTrackIds, downloadStates) {
+        countPlaylistDownloads(tracks, offlineTrackIds, downloadStates)
+    }
 
     // Sorting state
-    var selectedSort by remember { mutableStateOf(MareaSortOption.ORIGINAL) }
+    var selectedSort by rememberSaveable(viewModel.selectedPlaylistId) { mutableStateOf(MareaSortOption.ORIGINAL) }
     val sortedTracks = remember(tracks, selectedSort) {
         when (selectedSort) {
             MareaSortOption.ORIGINAL    -> tracks
@@ -241,10 +241,14 @@ fun MareaPlaylistScreen(
         }
     }
 
-    // Calculate total duration in minutes
-    val totalDurationMin = remember(tracks) {
-        tracks.sumOf { it.durationSeconds } / 60
+    val visibleTracks = remember(sortedTracks, searchQuery) {
+        val terms = normalizeMusicQuery(searchQuery).split(' ').filter(String::isNotBlank)
+        if (terms.isEmpty()) sortedTracks else sortedTracks.filter { track ->
+            val text = normalizeMusicQuery("${track.name} ${track.artist} ${track.sourceChannel}")
+            terms.all { it in text }
+        }
     }
+    val totalDurationMin = remember(tracks) { tracks.sumOf { it.durationSeconds.toLong() } / 60 }
 
     LaunchedEffect(showAdd) {
         if (showAdd) viewModel.loadDownloadedTracks()
@@ -265,25 +269,27 @@ fun MareaPlaylistScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(background)
+            .background(Brush.verticalGradient(
+                0f to if (darkTheme) Color(0xFF252E3B) else surface,
+                0.72f to background
+            ))
     ) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
-                start  = 22.dp,
-                end    = 22.dp,
+                start  = 16.dp,
+                end    = 16.dp,
                 top    = 12.dp,
                 bottom = 24.dp
             ),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             // ── Top Bar & Back Button ────────────────────────────
             item {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(bottom = 12.dp),
+                        .statusBarsPadding(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     MareaIconButton(
@@ -293,7 +299,7 @@ fun MareaPlaylistScreen(
                         size = 48.dp
                     ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
                             contentDescription = null,
                             tint = onSurface,
                             modifier = Modifier.size(24.dp)
@@ -338,13 +344,10 @@ fun MareaPlaylistScreen(
                     playlist           = playlist,
                     trackCount         = tracks.size,
                     totalMinutes       = totalDurationMin,
-                    background         = background,
+                    centerColor        = surface,
                     onSurface          = onSurface,
                     secondary          = secondary,
-                    lilac              = lilac,
-                    peach              = peach,
-                    mint               = mint,
-                    animTimeSec        = animTimeSec,
+                    accent             = peach,
                     animationsEnabled  = animationsEnabled
                 )
             }
@@ -357,16 +360,18 @@ fun MareaPlaylistScreen(
 
             // ── 2. Fila de Acciones Principales ──────────────────
             item {
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(10.dp))
                 MareaPrimaryActionsRow(
                     isPlayingFromPlaylist = isPlayingFromThisPlaylist,
                     isPlaying             = playerState.playing,
                     repeatMode            = playerState.repeatMode,
-                    lilac                 = lilac,
-                    peach                 = peach,
+                    shuffleActive         = playerState.shuffleModeEnabled && isPlayingFromThisPlaylist,
+                    timerDurationMs       = playerState.sleepTimerDurationMs,
+                    hasTracks             = tracks.isNotEmpty(),
+                    accent                = peach,
                     surface               = surface,
+                    outline               = outline,
                     onSurface             = onSurface,
-                    secondary             = secondary,
                     onAccent              = onAccent,
                     onPlayPause = {
                         if (isPlayingFromThisPlaylist) {
@@ -377,84 +382,74 @@ fun MareaPlaylistScreen(
                     },
                     onShuffle = {
                         if (tracks.isNotEmpty()) {
-                            audioController.setShuffleMode(true)
-                            playTracks(audioController, tracks, tracks.random(), viewModel.selectedPlaylistId)
+                            if (isPlayingFromThisPlaylist) {
+                                audioController.toggleShuffle()
+                            } else {
+                                audioController.setShuffleMode(true)
+                                playTracks(audioController, sortedTracks, sortedTracks.random(), viewModel.selectedPlaylistId)
+                            }
                         }
                     },
-                    onRepeat = audioController::cycleRepeatMode
-                )
-            }
-
-            // ── 3. Fila de Herramientas (Agregar + Reloj Interactivo) ──
-            item {
-                Spacer(Modifier.height(4.dp))
-                MareaToolsRow(
-                    sleepTimerEndAt = playerState.sleepTimerEndAt,
-                    surface         = surface,
-                    onSurface       = onSurface,
-                    secondary       = secondary,
-                    peach           = peach,
-                    onAccent        = onAccent,
-                    canEdit         = playlist?.editable == true,
-                    onAdd           = { showAdd = true },
-                    onTimer         = {
-                        val presets = listOf(15, 30, 45, 60, 90, 120)
-                        val currentEndAt = playerState.sleepTimerEndAt
-                        val nextPreset = when {
-                            currentEndAt == null -> 15
-                            else -> {
-                                val remainingMin = ((currentEndAt - System.currentTimeMillis()).coerceAtLeast(0L) / 60_000L).toInt()
-                                presets.firstOrNull { it > remainingMin + 1 }
-                            }
-                        }
-                        if (nextPreset != null) {
-                            audioController.startSleepTimer(nextPreset * 60_000L)
-                            val label = when (nextPreset) {
-                                60 -> "1 hora"
-                                90 -> "1h 30m"
-                                120 -> "2 horas"
-                                else -> "$nextPreset min"
-                            }
-                            feedbackMessage = "Temporizador: $label"
-                            feedbackColor = peach
-                        } else {
-                            audioController.cancelSleepTimer()
+                    onRepeat = audioController::cycleRepeatMode,
+                    onTimer = {
+                        audioController.cycleSleepTimer()
+                        if (audioController.state.value.sleepTimerDurationMs == null) {
                             feedbackMessage = "Temporizador apagado"
-                            feedbackColor = secondary
+                            feedbackColor = peach
                         }
                     }
                 )
             }
 
-            // ── 4. Chips de Orden ─────────────────────────────────
             item {
-                Spacer(Modifier.height(8.dp))
-                MareaSortChipsRow(
-                    selectedSort = selectedSort,
-                    onSelectSort = { selectedSort = it },
-                    secondary    = secondary,
-                    mint         = mint,
-                    onAccent     = onAccent
+                Spacer(Modifier.height(10.dp))
+                PlaylistOrderAndSearch(
+                    selected = selectedSort,
+                    searchOpen = searchOpen,
+                    textColor = onSurface,
+                    downloadedCount = downloadedCount,
+                    accent = peach,
+                    onAccent = onAccent,
+                    onSelect = { selectedSort = it },
+                    onToggleSearch = {
+                        if (searchOpen) searchQuery = ""
+                        searchOpen = !searchOpen
+                    }
                 )
-                Spacer(Modifier.height(8.dp))
+                if (searchOpen) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("Buscar en esta lista") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp).focusRequester(searchFocus),
+                        trailingIcon = {
+                            if (searchQuery.isNotEmpty()) IconButton(onClick = { searchQuery = "" }) {
+                                Icon(Icons.Default.Close, "Borrar búsqueda")
+                            }
+                        }
+                    )
+                    LaunchedEffect(searchFocus) { searchFocus.requestFocus() }
+                }
             }
 
-            // ── 5. Lista de Canciones ─────────────────────────────
-            if (sortedTracks.isEmpty() && playlist?.editable == false) {
-                item { Text("Esta lista no tiene canciones.", color = secondary) }
-            } else if (sortedTracks.isEmpty()) {
+            if (playlist?.editable == true) {
+                item { PlaylistAddSongs(peach) { showAdd = true } }
+            }
+
+            if (visibleTracks.isEmpty()) {
                 item {
-                    MareaEmptyPlaylist(
-                        surface   = surface,
-                        onSurface = onSurface,
-                        secondary = secondary,
-                        lilac     = lilac,
-                        onAdd     = { showAdd = true }
+                    Text(
+                        text = if (searchQuery.isNotBlank()) "No se encontraron canciones."
+                            else "Esta lista no tiene canciones.",
+                        color = secondary,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 16.dp)
                     )
                 }
             } else {
-                items(sortedTracks, key = { it.id }) { track ->
-                    val isActive = playerState.currentTrack?.id == track.id
+                items(visibleTracks, key = { it.id }) { track ->
+                    val isActive = isPlayingFromThisPlaylist && playerState.currentTrack?.id == track.id
                     val isFavorite = favoriteTrackIds.contains(track.id)
 
                     MareaTrackRowItem(
@@ -462,11 +457,8 @@ fun MareaPlaylistScreen(
                         isActive           = isActive,
                         isPlaying          = isActive && playerState.playing,
                         isFavorite         = isFavorite,
-                        surface            = surface,
-                        background         = background,
                         onSurface          = onSurface,
                         secondary          = secondary,
-                        lilac              = lilac,
                         peach              = peach,
                         mint               = mint,
                         animationsEnabled  = animationsEnabled,
@@ -525,8 +517,8 @@ fun MareaPlaylistScreen(
                             feedbackColor = mint
                         },
                         canRemove = playlist?.editable == true,
-                        offline = library.items.any { it.track.id == track.id && it.availableOffline },
-                        download = downloadStates[track.id],
+                        offline = track.id in offlineTrackIds,
+                        download = downloadStates[track.id] ?: trackActions.downloadState(track.id),
                         onAddToPlaylist = { selectedTrack = track },
                         onDownload = { trackActions.download(track) },
                         onRemove = { viewModel.removeTrack(track) }
@@ -585,7 +577,6 @@ fun MareaPlaylistScreen(
         libraryError?.let { feedbackMessage = it; feedbackColor = peach; libraryViewModel.clearError() }
     }
 
-    // Dialogs
     if (showAdd) {
         DownloadedAudioDialog(
             tracks      = (library.items.filter { it.availableOffline }.map { it.track } + downloadedTracks).distinctBy { it.id },
@@ -596,531 +587,288 @@ fun MareaPlaylistScreen(
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-//  1. Cabecera (Mancha orgánica cover de 132dp + Título + Info)
-// ─────────────────────────────────────────────────────────────────────────────
-
 @Composable
 private fun MareaPlaylistHeader(
-    playlist          : MusicPlaylist?,
-    trackCount        : Int,
-    totalMinutes      : Int,
-    background        : Color,
-    onSurface         : Color,
-    secondary         : Color,
-    lilac             : Color,
-    peach             : Color,
-    mint              : Color,
-    animTimeSec       : Float,
-    animationsEnabled : Boolean
+    playlist: MusicPlaylist?,
+    trackCount: Int,
+    totalMinutes: Long,
+    centerColor: Color,
+    onSurface: Color,
+    secondary: Color,
+    accent: Color,
+    animationsEnabled: Boolean
 ) {
-    val infiniteTransition = rememberInfiniteTransition(label = "mareaCoverTilt")
-
-    // Gentle organic tilt up to 6 degrees
-    val tiltAngle by infiniteTransition.animateFloat(
-        initialValue  = -6f,
-        targetValue   = 6f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(9000, easing = EaseInOutCubic),
-            repeatMode = RepeatMode.Reverse
-        ),
+    val tilt by rememberInfiniteTransition(label = "playlistCover").animateFloat(
+        initialValue = -6f,
+        targetValue = 6f,
+        animationSpec = infiniteRepeatable(tween(9000, easing = EaseInOutCubic), RepeatMode.Reverse),
         label = "tiltAngle"
     )
-
-    val currentTilt = if (animationsEnabled) tiltAngle else 0f
-
+    val mint = Color(0xFFA5D9BE)
+    val lavender = Color(0xFFADA0DA)
+    val apricot = Color(0xFFEAB098)
     Row(
-        modifier          = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.Bottom,
-        horizontalArrangement = Arrangement.spacedBy(18.dp)
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Left: 132dp living "Marea" cover disc (Crisp, fluid, multi-harmonic liquid tide)
         Box(
-            modifier = Modifier
-                .size(132.dp)
-                .graphicsLayer {
-                    rotationZ = currentTilt
-                }
-                .shadow(
-                    elevation = 14.dp,
-                    shape = CircleShape,
-                    ambientColor = Color.Black.copy(alpha = 0.40f),
-                    spotColor = Color.Black.copy(alpha = 0.50f)
-                )
+            modifier = Modifier.size(114.dp)
+                .graphicsLayer { rotationZ = if (animationsEnabled) tilt else 0f }
                 .drawBehind {
-                    drawLivingMarea(
-                        timeSec = if (animationsEnabled) animTimeSec else 0f,
-                        g1      = lilac,
-                        g2      = peach,
-                        g3      = mint
+                    val discRadius = size.minDimension * 0.43f
+                    drawCircle(lavender.copy(alpha = 0.38f))
+                    drawCircle(
+                        brush = Brush.sweepGradient(
+                            listOf(lavender, apricot, mint, lavender),
+                            center
+                        ),
+                        radius = discRadius
                     )
+                    repeat(5) { groove ->
+                        drawCircle(
+                            color = centerColor.copy(alpha = 0.14f),
+                            radius = discRadius * (0.46f + groove * 0.115f),
+                            style = Stroke(1.dp.toPx())
+                        )
+                    }
                 },
             contentAlignment = Alignment.Center
         ) {
             val coverUrl = playlist?.coverUrl.orEmpty()
             if (coverUrl.isNotBlank()) {
                 AsyncImage(
-                    model              = coverUrl,
-                    contentDescription = "Carátula de playlist",
-                    modifier           = Modifier
-                        .fillMaxSize(0.78f)
-                        .clip(CircleShape)
-                        .alpha(0.85f),
-                    contentScale       = ContentScale.Crop
-                )
-            } else {
-                // Subtle vinyl grooves if no custom image
-                Icon(
-                    imageVector        = Icons.Default.MusicNote,
-                    contentDescription = null,
-                    tint               = Color.White.copy(alpha = 0.22f),
-                    modifier           = Modifier.size(34.dp)
+                    model = coverUrl,
+                    contentDescription = "Carátula de la lista",
+                    modifier = Modifier.fillMaxSize(0.86f).clip(CircleShape),
+                    contentScale = ContentScale.Crop
                 )
             }
-
-            // Vinyl center hole: 32% of size (~42dp) with bevel depth, inner ring, and spindle dot
             Box(
-                modifier = Modifier
-                    .size(42.dp)
-                    .clip(CircleShape)
-                    .background(background)
-                    .drawBehind {
-                        // Inset shadow into the hole
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    background,
-                                    background,
-                                    Color.Black.copy(alpha = 0.38f)
-                                ),
-                                center = Offset(this.size.width * 0.45f, this.size.height * 0.45f),
-                                radius = this.size.width * 0.50f
-                            )
-                        )
-                        // Inner white metallic border
-                        drawCircle(
-                            color = Color.White.copy(alpha = 0.16f),
-                            style = Stroke(width = 1.5.dp.toPx())
-                        )
-                        // Center spindle dot
-                        drawCircle(
-                            color  = Color.White.copy(alpha = 0.40f),
-                            radius = 2.dp.toPx(),
-                            center = Offset(size.width / 2f, size.height / 2f)
-                        )
-                    }
+                Modifier.size(38.dp).clip(CircleShape).background(centerColor)
             )
         }
-
-        // Right: Title & Stats
         Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(bottom = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             Text(
-                text          = playlist?.name ?: "Mi lista",
-                style         = androidx.compose.ui.text.TextStyle(
-                    fontFamily    = BricolageGrotesque,
-                    fontWeight    = FontWeight.ExtraBold,
-                    fontSize      = 34.sp,
-                    lineHeight    = 34.sp,
-                    letterSpacing = (-0.68).sp
-                ),
-                color         = onSurface,
-                maxLines      = 2,
-                overflow      = TextOverflow.Ellipsis
+                "LISTA", color = accent, fontFamily = BricolageGrotesque,
+                fontWeight = FontWeight.Bold, fontSize = 12.sp, letterSpacing = 1.sp
             )
-
             Text(
-                text          = "$trackCount canciones · $totalMinutes min",
-                style         = androidx.compose.ui.text.TextStyle(
-                    fontFamily = BricolageGrotesque,
-                    fontWeight = FontWeight.Normal,
-                    fontSize   = 14.sp,
-                    lineHeight = 18.sp
-                ),
-                color         = secondary,
-                maxLines      = 1,
-                overflow      = TextOverflow.Ellipsis
+                playlist?.name ?: "Mi lista", color = onSurface,
+                fontFamily = BricolageGrotesque, fontWeight = FontWeight.ExtraBold,
+                fontSize = 34.sp, lineHeight = 36.sp, maxLines = 2, overflow = TextOverflow.Ellipsis
+            )
+            val duration = if (totalMinutes < 60) "$totalMinutes min"
+                else "${totalMinutes / 60} h ${totalMinutes % 60} min"
+            val count = if (trackCount == 1) "1 canción" else "$trackCount canciones"
+            Text(
+                "$count · $duration", color = secondary,
+                fontFamily = BricolageGrotesque, fontSize = 13.sp, lineHeight = 17.sp
             )
         }
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-//  2. Fila de Acciones Principales (Reproducir todo + Aleatorio + Repetir)
-// ─────────────────────────────────────────────────────────────────────────────
-
 @Composable
 private fun MareaPrimaryActionsRow(
-    isPlayingFromPlaylist : Boolean,
-    isPlaying             : Boolean,
-    repeatMode            : AudioRepeatMode,
-    lilac                 : Color,
-    peach                 : Color,
-    surface               : Color,
-    onSurface             : Color,
-    secondary             : Color,
-    onAccent              : Color,
-    onPlayPause           : () -> Unit,
-    onShuffle             : () -> Unit,
-    onRepeat              : () -> Unit
+    isPlayingFromPlaylist: Boolean,
+    isPlaying: Boolean,
+    repeatMode: AudioRepeatMode,
+    shuffleActive: Boolean,
+    timerDurationMs: Long?,
+    hasTracks: Boolean,
+    accent: Color,
+    surface: Color,
+    outline: Color,
+    onSurface: Color,
+    onAccent: Color,
+    onPlayPause: () -> Unit,
+    onShuffle: () -> Unit,
+    onRepeat: () -> Unit,
+    onTimer: () -> Unit
 ) {
+    val showPause = isPlayingFromPlaylist && isPlaying
     Row(
-        modifier          = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // "Reproducir todo" — Flexible width, 56dp high, 28dp corners, lilac background
-        MareaScaleButton(
-            onClick   = onPlayPause,
-            modifier  = Modifier
-                .weight(1f)
-                .height(56.dp),
-            shape     = RoundedCornerShape(28.dp),
-            color     = lilac
+        val shape = RoundedCornerShape(18.dp)
+        Box(
+            modifier = Modifier.weight(1f).height(52.dp).clip(shape)
+                .background(PlaylistDetailAccent.copy(alpha = if (hasTracks) 1f else 0.45f))
+                .clickable(enabled = hasTracks, role = Role.Button, onClick = onPlayPause),
+            contentAlignment = Alignment.Center
         ) {
             Row(
-                verticalAlignment     = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center
+                modifier = Modifier.padding(horizontal = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector        = if (isPlayingFromPlaylist && isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                    contentDescription = null,
-                    tint               = onAccent,
-                    modifier           = Modifier.size(24.dp)
-                )
-                Spacer(Modifier.width(8.dp))
+                Icon(if (showPause) Icons.Default.Pause else Icons.Default.PlayArrow,
+                    contentDescription = null, tint = onAccent, modifier = Modifier.size(22.dp))
                 Text(
-                    text  = if (isPlayingFromPlaylist && isPlaying) "Pausa" else "Reproducir todo",
-                    style = androidx.compose.ui.text.TextStyle(
-                        fontFamily = BricolageGrotesque,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize   = 17.sp
-                    ),
-                    color = onAccent
+                    if (showPause) "Pausa" else "Reproducir",
+                    color = onAccent, fontFamily = BricolageGrotesque, fontWeight = FontWeight.ExtraBold,
+                    fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
             }
         }
-
-        // "Aleatorio" (Shuffle) — 56x56dp, 20dp corners, surface background
-        MareaScaleButton(
-            onClick   = onShuffle,
-            modifier  = Modifier.size(56.dp),
-            shape     = RoundedCornerShape(20.dp),
-            color     = surface,
-            contentDescription = "Reproducción aleatoria"
-        ) {
-            Icon(
-                imageVector        = Icons.Default.Shuffle,
-                contentDescription = null,
-                tint               = onSurface,
-                modifier           = Modifier.size(24.dp)
-            )
-        }
-
-        // "Repetir" — 56x56dp, 20dp corners, 3 states
-        val repeatDesc = when (repeatMode) {
+        val controls = Modifier.size(52.dp).border(1.dp, outline, shape)
+        PlaylistActionIcon(
+            controls, Icons.Default.Shuffle,
+            if (shuffleActive) "Desactivar reproducción aleatoria" else "Reproducción aleatoria",
+            shuffleActive, accent, surface, onSurface, onShuffle, enabled = hasTracks
+        )
+        val repeatLabel = when (repeatMode) {
             AudioRepeatMode.OFF -> "Repetir: desactivado"
             AudioRepeatMode.ALL -> "Repetir: toda la lista"
             AudioRepeatMode.ONE -> "Repetir: una canción"
         }
-        val repeatBg = when (repeatMode) {
-            AudioRepeatMode.OFF -> surface
-            AudioRepeatMode.ALL, AudioRepeatMode.ONE -> peach
-        }
-        val repeatTint = when (repeatMode) {
-            AudioRepeatMode.OFF -> secondary
-            AudioRepeatMode.ALL, AudioRepeatMode.ONE -> onAccent
-        }
-
-        MareaScaleButton(
-            onClick   = onRepeat,
-            modifier  = Modifier.size(56.dp),
-            shape     = RoundedCornerShape(20.dp),
-            color     = repeatBg,
-            contentDescription = repeatDesc
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector        = if (repeatMode == AudioRepeatMode.ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
-                    contentDescription = null,
-                    tint               = repeatTint,
-                    modifier           = Modifier.size(24.dp)
-                )
-                if (repeatMode == AudioRepeatMode.ONE) {
-                    Text(
-                        text     = "1",
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color    = onAccent,
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .offset(x = 4.dp, y = 2.dp)
-                    )
-                }
-            }
-        }
+        PlaylistActionIcon(
+            controls, if (repeatMode == AudioRepeatMode.ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
+            repeatLabel, repeatMode != AudioRepeatMode.OFF, accent, surface, onSurface, onRepeat
+        )
+        MusicSleepTimerButton(
+            timerDurationMs, onSurface, accent, onTimer,
+            modifier = Modifier.sizeIn(minWidth = 52.dp, minHeight = 52.dp)
+                .border(1.dp, outline, shape).clip(shape).background(surface),
+            icon = Icons.Outlined.Timer
+        )
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-//  3. Fila de Herramientas (Agregar canciones + Reloj temporizador)
-// ─────────────────────────────────────────────────────────────────────────────
+@Composable
+private fun PlaylistActionIcon(
+    modifier: Modifier,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    active: Boolean,
+    accent: Color,
+    surface: Color,
+    onSurface: Color,
+    onClick: () -> Unit,
+    enabled: Boolean = true
+) {
+    val tint = if (active) accent else onSurface
+    Box(
+        modifier = modifier.clip(RoundedCornerShape(18.dp)).background(surface)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(icon, label, tint = tint.copy(alpha = if (enabled) 1f else 0.4f), modifier = Modifier.size(22.dp))
+        if (active) Box(
+            Modifier.align(Alignment.BottomCenter).padding(bottom = 5.dp)
+                .size(4.dp).background(accent, CircleShape)
+        )
+    }
+}
+
+internal fun countPlaylistDownloads(
+    tracks: List<MusicTrack>,
+    offlineTrackIds: Set<String>,
+    downloadStates: Map<String, MediaDownloadState>
+): Int = tracks.count { it.id in offlineTrackIds || downloadStates[it.id] is MediaDownloadState.Downloaded }
 
 @Composable
-private fun MareaToolsRow(
-    sleepTimerEndAt : Long?,
-    surface         : Color,
-    onSurface       : Color,
-    secondary       : Color,
-    peach           : Color,
-    onAccent        : Color,
-    canEdit         : Boolean,
-    onAdd           : () -> Unit,
-    onTimer         : () -> Unit
+internal fun PlaylistOrderAndSearch(
+    selected: MareaSortOption,
+    searchOpen: Boolean,
+    textColor: Color,
+    downloadedCount: Int,
+    accent: Color,
+    onAccent: Color,
+    onSelect: (MareaSortOption) -> Unit,
+    onToggleSearch: () -> Unit
 ) {
+    var expanded by remember { mutableStateOf(false) }
     Row(
-        modifier          = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // "Agregar canciones" — Flexible width, 56dp high, 20dp corners, no fill, 1.5dp border at 35%
-        if (canEdit) MareaScaleButton(
-            onClick   = onAdd,
-            modifier  = Modifier
-                .weight(1f)
-                .height(56.dp)
-                .border(1.5.dp, secondary.copy(alpha = 0.35f), RoundedCornerShape(20.dp)),
-            shape     = RoundedCornerShape(20.dp),
-            color     = Color.Transparent
-        ) {
+        Box(Modifier.weight(1f)) {
             Row(
-                verticalAlignment     = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center
+                Modifier.clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button) { expanded = true }
+                    .heightIn(min = 48.dp).padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Icon(
-                    imageVector        = Icons.Default.Add,
-                    contentDescription = null,
-                    tint               = onSurface,
-                    modifier           = Modifier.size(22.dp)
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text  = "Agregar canciones",
-                    style = androidx.compose.ui.text.TextStyle(
-                        fontFamily = BricolageGrotesque,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize   = 16.sp
-                    ),
-                    color = onSurface
-                )
+                Text(selected.label, color = textColor, fontFamily = BricolageGrotesque,
+                    fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                Icon(Icons.Default.KeyboardArrowDown, null, tint = textColor, modifier = Modifier.size(19.dp))
             }
-        }
-
-        // Reloj (Temporizador de sueño) — 56x56dp, 20dp corners
-        val isTimerActive = sleepTimerEndAt != null
-        val timerBg   = if (isTimerActive) peach else surface
-        val timerTint = if (isTimerActive) onAccent else secondary
-        val remMinutes = remember(sleepTimerEndAt) {
-            if (sleepTimerEndAt != null) {
-                ((sleepTimerEndAt - System.currentTimeMillis()).coerceAtLeast(0L) / 60_000L + 1).coerceAtLeast(1L)
-            } else 0L
-        }
-        val badgeText = when {
-            remMinutes >= 115 -> "2h"
-            remMinutes >= 85  -> "90m"
-            remMinutes >= 55  -> "1h"
-            else              -> "${remMinutes}m"
-        }
-
-        MareaScaleButton(
-            onClick   = onTimer,
-            modifier  = Modifier.size(56.dp),
-            shape     = RoundedCornerShape(20.dp),
-            color     = timerBg,
-            contentDescription = if (isTimerActive) "Temporizador: $badgeText. Toca para cambiar o apagar." else "Activar temporizador (15 min)"
-        ) {
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center
-            ) {
-                MareaClockIcon(
-                    isActive = isTimerActive,
-                    tint     = timerTint,
-                    modifier = Modifier.size(24.dp)
-                )
-                if (isTimerActive) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .offset(x = (-3).dp, y = (-3).dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(onAccent)
-                            .padding(horizontal = 4.dp, vertical = 1.dp)
-                    ) {
-                        Text(
-                            text       = badgeText,
-                            fontSize   = 8.5.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color      = peach,
-                            fontFamily = BricolageGrotesque
-                        )
-                    }
+            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                MareaSortOption.entries.forEach { option ->
+                    DropdownMenuItem(text = {
+                        Text(option.label, fontWeight = if (option == selected) FontWeight.Bold else FontWeight.Normal)
+                    }, onClick = {
+                        expanded = false
+                        onSelect(option)
+                    })
                 }
             }
         }
-    }
-}
-
-/**
- * Modern analog watch/clock icon with outer bezel ring, cardinal tick marks,
- * 10:10 hands, and center spindle.
- */
-@Composable
-private fun MareaClockIcon(
-    isActive : Boolean,
-    tint     : Color,
-    modifier : Modifier = Modifier
-) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val r = minOf(w, h) / 2f
-        val center = Offset(w / 2f, h / 2f)
-
-        // 1. Clock bezel / outer circle
-        drawCircle(
-            color  = tint,
-            radius = r * 0.88f,
-            style  = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
-        )
-
-        // 2. Cardinal tick marks (12, 3, 6, 9 o'clock)
-        val tickLength = r * 0.14f
-        val ticks = listOf(
-            Offset(center.x, center.y - r * 0.88f) to Offset(center.x, center.y - r * 0.88f + tickLength),
-            Offset(center.x + r * 0.88f, center.y) to Offset(center.x + r * 0.88f - tickLength, center.y),
-            Offset(center.x, center.y + r * 0.88f) to Offset(center.x, center.y + r * 0.88f - tickLength),
-            Offset(center.x - r * 0.88f, center.y) to Offset(center.x - r * 0.88f + tickLength, center.y)
-        )
-        ticks.forEach { (start, end) ->
-            drawLine(
-                color       = tint.copy(alpha = 0.55f),
-                start       = start,
-                end         = end,
-                strokeWidth = 1.5.dp.toPx(),
-                cap         = StrokeCap.Round
-            )
-        }
-
-        // 3. Hands (10:10 aesthetic luxury watch position)
-        val hourAngleRad   = Math.toRadians(-120.0).toFloat()
-        val minuteAngleRad = Math.toRadians(25.0).toFloat()
-
-        // Hour hand
-        val hourLength = r * 0.44f
-        drawLine(
-            color       = tint,
-            start       = center,
-            end         = Offset(
-                center.x + hourLength * kotlin.math.cos(hourAngleRad),
-                center.y + hourLength * kotlin.math.sin(hourAngleRad)
-            ),
-            strokeWidth = 2.2.dp.toPx(),
-            cap         = StrokeCap.Round
-        )
-
-        // Minute hand
-        val minuteLength = r * 0.62f
-        drawLine(
-            color       = tint,
-            start       = center,
-            end         = Offset(
-                center.x + minuteLength * kotlin.math.cos(minuteAngleRad),
-                center.y + minuteLength * kotlin.math.sin(minuteAngleRad)
-            ),
-            strokeWidth = 1.8.dp.toPx(),
-            cap         = StrokeCap.Round
-        )
-
-        // 4. Center spindle pivot
-        drawCircle(
-            color  = tint,
-            radius = 2.2.dp.toPx()
-        )
-    }
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-//  4. Chips de Orden (Fila con scroll horizontal)
-// ─────────────────────────────────────────────────────────────────────────────
-
-@Composable
-private fun MareaSortChipsRow(
-    selectedSort : MareaSortOption,
-    onSelectSort : (MareaSortOption) -> Unit,
-    secondary    : Color,
-    mint         : Color,
-    onAccent     : Color
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        MareaSortOption.entries.forEach { option ->
-            val isSelected = option == selectedSort
-            val shape = RoundedCornerShape(14.dp)
-            val bg = if (isSelected) mint else Color(0xFF142738)
-            val borderModifier = if (isSelected)
-                Modifier.border(1.dp, mint.copy(alpha = 0.50f), shape)
-            else
-                Modifier.border(1.dp, Color.White.copy(alpha = 0.08f), shape)
-            val textColor = if (isSelected) onAccent else secondary
-            val textWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-
-            Box(
-                modifier = Modifier
-                    .clip(shape)
-                    .background(bg)
-                    .then(borderModifier)
-                    .clickable { onSelectSort(option) }
-                    .padding(horizontal = 14.dp, vertical = 9.dp),
-                contentAlignment = Alignment.Center
+        Box(Modifier.size(width = 56.dp, height = 48.dp), contentAlignment = Alignment.Center) {
+            BadgedBox(
+                modifier = Modifier.clearAndSetSemantics {
+                    contentDescription = if (downloadedCount == 1) "1 canción descargada"
+                        else "$downloadedCount canciones descargadas"
+                },
+                badge = {
+                    Badge(containerColor = PlaylistDetailAccent, contentColor = onAccent) {
+                        Text(downloadedCount.toString())
+                    }
+                }
             ) {
-                Text(
-                    text  = option.label,
-                    style = androidx.compose.ui.text.TextStyle(
-                        fontFamily = BricolageGrotesque,
-                        fontWeight = textWeight,
-                        fontSize   = 14.sp
-                    ),
-                    color = textColor
-                )
+                Icon(Icons.Default.Download, contentDescription = null, tint = accent)
             }
         }
+        IconButton(onClick = onToggleSearch) {
+            Icon(if (searchOpen) Icons.Default.Close else Icons.Default.Search,
+                if (searchOpen) "Cerrar búsqueda" else "Buscar en esta lista", tint = textColor)
+        }
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-//  5. Fila de Canción (Miniatura asimétrica + Ecualizador + Forma de onda 9 barras + Swipe)
-// ─────────────────────────────────────────────────────────────────────────────
+@Composable
+private fun PlaylistAddSongs(accent: Color, onAdd: () -> Unit) {
+    val shape = RoundedCornerShape(17.dp)
+    Row(
+        modifier = Modifier.fillMaxWidth().height(49.dp).clip(shape)
+            .drawBehind {
+                val width = 1.dp.toPx()
+                drawRoundRect(
+                    color = accent.copy(alpha = 0.52f),
+                    topLeft = Offset(width / 2f, width / 2f),
+                    size = Size(size.width - width, size.height - width),
+                    cornerRadius = CornerRadius(17.dp.toPx()),
+                    style = Stroke(width, pathEffect = PathEffect.dashPathEffect(
+                        floatArrayOf(3.dp.toPx(), 2.dp.toPx())
+                    ))
+                )
+            }
+            .clickable(role = Role.Button, onClick = onAdd),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
+    ) {
+        Icon(Icons.Default.Add, null, tint = accent, modifier = Modifier.size(22.dp))
+        Text("Agregar canciones", color = accent, fontFamily = BricolageGrotesque,
+            fontWeight = FontWeight.Bold, fontSize = 15.sp)
+    }
+}
 
 @Composable
-private fun MareaTrackRowItem(
+internal fun MareaTrackRowItem(
     track             : MusicTrack,
     isActive          : Boolean,
     isPlaying         : Boolean,
     isFavorite        : Boolean,
-    surface           : Color,
-    background        : Color,
     onSurface         : Color,
     secondary         : Color,
-    lilac             : Color,
     peach             : Color,
     mint              : Color,
     animationsEnabled : Boolean,
@@ -1131,13 +879,24 @@ private fun MareaTrackRowItem(
     onRemove          : () -> Unit,
     canRemove         : Boolean,
     offline           : Boolean,
-    download          : com.ronaldcolocho.taskly.domain.model.MediaDownloadState?,
+    download          : MediaDownloadState?,
     onAddToPlaylist   : () -> Unit,
     onDownload        : () -> Unit
 ) {
     val offsetX = remember { Animatable(0f) }
     val scope   = rememberCoroutineScope()
     var showMenu by remember { mutableStateOf(false) }
+    val swipeFavorite by rememberUpdatedState(onSwipeFavorite)
+    val swipeQueue by rememberUpdatedState(onSwipeQueue)
+    val downloadStatus = if (offline) null else when (download) {
+        MediaDownloadState.Queued -> "En cola de descarga"
+        is MediaDownloadState.Downloading -> {
+            val percent = (download.progress.coerceIn(0f, 1f) * 100).toInt()
+            if (percent > 0) "Descargando $percent %" else "Descargando…"
+        }
+        is MediaDownloadState.Error -> "Descarga fallida · Reintentar"
+        else -> null
+    }
 
     // Swipe reveal colors & icons
     val currentOffset = offsetX.value
@@ -1209,7 +968,6 @@ private fun MareaTrackRowItem(
                 .offset { IntOffset(currentOffset.roundToInt(), 0) }
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(22.dp))
-                .background(if (isActive) surface else Color.Transparent)
                 .clickable(onClick = onClick)
                 .pointerInput(track.id) {
                     var totalDrag = 0f
@@ -1224,9 +982,9 @@ private fun MareaTrackRowItem(
                         },
                         onDragEnd = {
                             if (totalDrag > 70.dp.toPx()) {
-                                onSwipeFavorite()
+                                swipeFavorite()
                             } else if (totalDrag < -70.dp.toPx()) {
-                                onSwipeQueue()
+                                swipeQueue()
                             }
                             scope.launch {
                                 offsetX.animateTo(0f, spring(Spring.DampingRatioMediumBouncy))
@@ -1237,22 +995,15 @@ private fun MareaTrackRowItem(
                         }
                     )
                 }
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(start = 4.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Asymmetric thumbnail (16/24/18/26dp corners)
+            // Track thumbnail (16/24/18/26dp corners)
             Box(
                 modifier = Modifier
-                    .size(52.dp)
-                    .clip(
-                        RoundedCornerShape(
-                            topStart    = 16.dp,
-                            topEnd      = 24.dp,
-                            bottomEnd   = 18.dp,
-                            bottomStart = 26.dp
-                        )
-                    )
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(13.dp))
                     .background(
                         Brush.linearGradient(
                             listOf(
@@ -1272,22 +1023,7 @@ private fun MareaTrackRowItem(
                     )
                 }
 
-                // If active song: darken by 55% and show 3 animated white equalizer bars
-                if (isActive) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(background.copy(alpha = 0.55f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        MareaEqualizerBars(
-                            isPlaying         = isPlaying,
-                            animationsEnabled = animationsEnabled
-                        )
-                    }
-                }
-                MusicDownloadBadge(offline, download, track.name, onDownload,
-                    modifier = Modifier.align(Alignment.BottomEnd))
+                MusicDownloadBadge(offline, download, track.name, onDownload)
             }
 
             // Title & Artist
@@ -1299,11 +1035,12 @@ private fun MareaTrackRowItem(
                     text     = track.name,
                     style    = androidx.compose.ui.text.TextStyle(
                         fontFamily = BricolageGrotesque,
-                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.SemiBold,
-                        fontSize   = 17.sp
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 15.sp,
+                        lineHeight = 17.sp
                     ),
-                    color    = if (isActive) lilac else onSurface,
-                    maxLines = 1,
+                    color    = if (isActive) peach else onSurface,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
 
@@ -1312,7 +1049,8 @@ private fun MareaTrackRowItem(
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Text(
-                        text     = "Taskly",
+                        text     = track.artist.ifBlank { track.sourceChannel.ifBlank { "Taskly" } },
+                        modifier = Modifier.weight(1f, fill = false),
                         style    = androidx.compose.ui.text.TextStyle(
                             fontFamily = BricolageGrotesque,
                             fontWeight = FontWeight.Normal,
@@ -1322,6 +1060,11 @@ private fun MareaTrackRowItem(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    if (isActive) {
+                        MareaEqualizerBars(isPlaying, animationsEnabled, peach)
+                    } else {
+                        MareaMiniWaveform(track.id, secondary)
+                    }
                     if (isFavorite) {
                         Icon(
                             imageVector        = Icons.Default.Favorite,
@@ -1331,16 +1074,20 @@ private fun MareaTrackRowItem(
                         )
                     }
                 }
+                if (downloadStatus != null) {
+                    Text(
+                        text = downloadStatus,
+                        fontFamily = BricolageGrotesque,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 12.sp,
+                        color = peach,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
 
             // Mini 9-bar waveform (52x30dp)
-            MareaMiniWaveform(
-                trackId  = track.id,
-                isActive = isActive,
-                mint     = mint,
-                secondary = secondary
-            )
-
             // Duration: fixed 34dp width, tabular figures, aligned end
             val durStr = if (track.durationSeconds > 0) {
                 "%d:%02d".format(track.durationSeconds / 60, track.durationSeconds % 60)
@@ -1355,7 +1102,8 @@ private fun MareaTrackRowItem(
                     fontFeatureSettings = "\"tnum\" on"
                 ),
                 color     = secondary,
-                modifier  = Modifier.width(34.dp),
+                modifier  = Modifier.width(38.dp),
+                maxLines = 1,
                 textAlign = TextAlign.End
             )
 
@@ -1363,11 +1111,11 @@ private fun MareaTrackRowItem(
             Box {
                 IconButton(
                     onClick  = { showMenu = true },
-                    modifier = Modifier.size(32.dp)
+                    modifier = Modifier.size(40.dp)
                 ) {
                     Icon(
                         imageVector        = Icons.Default.MoreVert,
-                        contentDescription = "Opciones",
+                        contentDescription = "Opciones de ${track.name}",
                         tint               = secondary,
                         modifier           = Modifier.size(18.dp)
                     )
@@ -1385,13 +1133,13 @@ private fun MareaTrackRowItem(
                         text       = { Text("Reproducir a continuación") },
                         onClick    = { onSwipeQueue(); showMenu = false },
                         leadingIcon = {
-                            Icon(Icons.Default.LibraryMusic, null, tint = lilac)
+                            Icon(Icons.Default.LibraryMusic, null, tint = peach)
                         }
                     )
                     DropdownMenuItem(
                         text = { Text("Agregar al final") },
                         onClick = { onQueueEnd(); showMenu = false },
-                        leadingIcon = { Icon(Icons.Default.LibraryMusic, null, tint = lilac) }
+                        leadingIcon = { Icon(Icons.Default.LibraryMusic, null, tint = peach) }
                     )
                     MusicTrackActionItems(offline, download,
                         onAdd = { onAddToPlaylist(); showMenu = false },
@@ -1414,7 +1162,8 @@ private fun MareaTrackRowItem(
 @Composable
 internal fun MareaEqualizerBars(
     isPlaying         : Boolean,
-    animationsEnabled : Boolean
+    animationsEnabled : Boolean,
+    color             : Color = Color.White
 ) {
     if (!animationsEnabled || !isPlaying) {
         // Static peaceful bars when paused
@@ -1423,9 +1172,9 @@ internal fun MareaEqualizerBars(
             verticalAlignment     = Alignment.Bottom,
             modifier              = Modifier.height(18.dp)
         ) {
-            Box(Modifier.width(4.dp).height(10.dp).clip(RoundedCornerShape(2.dp)).background(Color.White))
-            Box(Modifier.width(4.dp).height(16.dp).clip(RoundedCornerShape(2.dp)).background(Color.White))
-            Box(Modifier.width(4.dp).height(8.dp).clip(RoundedCornerShape(2.dp)).background(Color.White))
+            Box(Modifier.width(4.dp).height(10.dp).clip(RoundedCornerShape(2.dp)).background(color))
+            Box(Modifier.width(4.dp).height(16.dp).clip(RoundedCornerShape(2.dp)).background(color))
+            Box(Modifier.width(4.dp).height(8.dp).clip(RoundedCornerShape(2.dp)).background(color))
         }
         return
     }
@@ -1456,46 +1205,31 @@ internal fun MareaEqualizerBars(
         verticalAlignment     = Alignment.Bottom,
         modifier              = Modifier.height(18.dp)
     ) {
-        Box(Modifier.width(4.dp).height(h1.dp).clip(RoundedCornerShape(2.dp)).background(Color.White))
-        Box(Modifier.width(4.dp).height(h2.dp).clip(RoundedCornerShape(2.dp)).background(Color.White))
-        Box(Modifier.width(4.dp).height(h3.dp).clip(RoundedCornerShape(2.dp)).background(Color.White))
+        Box(Modifier.width(4.dp).height(h1.dp).clip(RoundedCornerShape(2.dp)).background(color))
+        Box(Modifier.width(4.dp).height(h2.dp).clip(RoundedCornerShape(2.dp)).background(color))
+        Box(Modifier.width(4.dp).height(h3.dp).clip(RoundedCornerShape(2.dp)).background(color))
     }
 }
 
 // ── Mini forma de onda de 52x30dp con 9 barras ────────────────────────────────
 
 @Composable
-private fun MareaMiniWaveform(
-    trackId   : String,
-    isActive  : Boolean,
-    mint      : Color,
-    secondary : Color
-) {
-    val barColor = if (isActive) mint else secondary.copy(alpha = 0.50f)
+private fun MareaMiniWaveform(trackId: String, secondary: Color) {
     val heights = remember(trackId) {
         val seed = trackId.hashCode().toLong()
-        List(9) { i ->
-            val v = (seed * 1103515245L + 12345L + i * 214013L) and 0x7fffffffL
-            val fraction = ((v % 1000).toFloat() / 1000f)
-            // Bell curve
-            val env = 1f - abs((i - 4f) / 4f) * 0.45f
-            (fraction * env).coerceIn(0.20f, 1.0f) * 22f + 4f
+        List(5) { index ->
+            val variation = (seed + index * 214013L).mod(7L).toFloat()
+            4f + variation + if (index in 1..3) 4f else 0f
         }
     }
-
     Row(
-        modifier              = Modifier.size(width = 52.dp, height = 30.dp),
-        verticalAlignment     = Alignment.CenterVertically,
+        modifier = Modifier.size(width = 22.dp, height = 15.dp),
+        verticalAlignment = Alignment.Bottom,
         horizontalArrangement = Arrangement.spacedBy(2.dp)
     ) {
-        heights.forEach { h ->
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(h.dp)
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(barColor)
-            )
+        heights.forEach { height ->
+            Box(Modifier.weight(1f).height(height.dp)
+                .background(secondary.copy(alpha = 0.55f), CircleShape))
         }
     }
 }
@@ -1519,10 +1253,13 @@ internal fun MareaFloatingMiniPlayer(
     onPlayPause  : () -> Unit,
     onClick      : () -> Unit,
     onSwipeLeft  : () -> Unit = {},
-    onSwipeRight : () -> Unit = {}
+    onSwipeRight : () -> Unit = {},
+    playlistDetail: Boolean = false
 ) {
-    val containerBg = if (darkTheme) Color(0xFF223E59) else Color(0xFFEAF0F6)
-    val containerBorder = if (darkTheme) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.08f)
+    val containerBg = if (!darkTheme) Color(0xFFEAF0F6)
+        else if (playlistDetail) PlaylistDetailSurface else Color(0xFF223E59)
+    val containerBorder = if (!darkTheme) Color.Black.copy(alpha = 0.08f)
+        else if (playlistDetail) PlaylistDetailBorder else Color.White.copy(alpha = 0.16f)
 
     val currentOnSwipeLeft by rememberUpdatedState(onSwipeLeft)
     val currentOnSwipeRight by rememberUpdatedState(onSwipeRight)
@@ -1658,7 +1395,10 @@ internal fun MareaFloatingMiniPlayer(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(
+                    horizontal = if (playlistDetail) 12.dp else 14.dp,
+                    vertical = if (playlistDetail) 8.dp else 10.dp
+                ),
             verticalAlignment     = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -1684,7 +1424,7 @@ internal fun MareaFloatingMiniPlayer(
                         modifier           = Modifier.fillMaxSize(),
                         contentScale       = ContentScale.Crop
                     )
-                } else {
+                } else if (!playlistDetail) {
                     Icon(
                         imageVector        = Icons.Default.MusicNote,
                         contentDescription = null,
@@ -1708,7 +1448,7 @@ internal fun MareaFloatingMiniPlayer(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text     = "Taskly",
+                    text     = if (playlistDetail) track.artist.ifBlank { "Taskly" } else "Taskly",
                     style    = androidx.compose.ui.text.TextStyle(
                         fontFamily = BricolageGrotesque,
                         fontWeight = FontWeight.Normal,
@@ -1723,7 +1463,7 @@ internal fun MareaFloatingMiniPlayer(
             // Play / Pause Button 52x46dp with 18dp corners in lilac
             MareaScaleButton(
                 onClick   = onPlayPause,
-                modifier  = Modifier.size(width = 52.dp, height = 46.dp),
+                modifier  = Modifier.size(width = if (playlistDetail) 46.dp else 52.dp, height = 46.dp),
                 shape     = RoundedCornerShape(18.dp),
                 color     = lilac,
                 contentDescription = if (isPlaying) "Pausar" else "Reproducir"
@@ -1737,10 +1477,12 @@ internal fun MareaFloatingMiniPlayer(
             }
         }
 
-        // 3dp progress line in peach pinned to bottom edge
+        val progressAlignment = if (playlistDetail) Alignment.TopStart else Alignment.BottomStart
+        if (playlistDetail) Box(
+            Modifier.align(progressAlignment).fillMaxWidth().height(3.dp).background(containerBorder)
+        )
         Box(
-            modifier = Modifier
-                .align(Alignment.BottomStart)
+            Modifier.align(progressAlignment)
                 .fillMaxWidth(progress.coerceIn(0f, 1f))
                 .height(3.dp)
                 .background(peach)
@@ -1752,72 +1494,6 @@ internal fun MareaFloatingMiniPlayer(
 // ─────────────────────────────────────────────────────────────────────────────
 //  State & Helper composables
 // ─────────────────────────────────────────────────────────────────────────────
-
-@Composable
-private fun MareaEmptyPlaylist(
-    surface   : Color,
-    onSurface : Color,
-    secondary : Color,
-    lilac     : Color,
-    onAdd     : () -> Unit
-) {
-    Column(
-        modifier          = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 40.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .size(72.dp)
-                .clip(RoundedCornerShape(24.dp))
-                .background(surface),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector        = Icons.Default.LibraryMusic,
-                contentDescription = null,
-                tint               = lilac,
-                modifier           = Modifier.size(36.dp)
-            )
-        }
-        Text(
-            text       = "Esta lista está vacía",
-            fontFamily = BricolageGrotesque,
-            fontWeight = FontWeight.Bold,
-            fontSize   = 18.sp,
-            color      = onSurface
-        )
-        Text(
-            text       = "Agrega audios descargados desde tus chats de Taskly",
-            fontFamily = BricolageGrotesque,
-            fontWeight = FontWeight.Normal,
-            fontSize   = 14.sp,
-            color      = secondary,
-            textAlign  = TextAlign.Center,
-            modifier   = Modifier.padding(horizontal = 24.dp)
-        )
-        Spacer(Modifier.height(4.dp))
-        MareaScaleButton(
-            onClick   = onAdd,
-            modifier  = Modifier.height(48.dp),
-            shape     = RoundedCornerShape(24.dp),
-            color     = lilac
-        ) {
-            Text(
-                text     = "+ Agregar canciones",
-                style    = androidx.compose.ui.text.TextStyle(
-                    fontFamily = BricolageGrotesque,
-                    fontWeight = FontWeight.Bold,
-                    fontSize   = 15.sp
-                ),
-                color    = Color(0xFF10233A),
-                modifier = Modifier.padding(horizontal = 20.dp)
-            )
-        }
-    }
-}
 
 @Composable
 internal fun MareaScaleButton(

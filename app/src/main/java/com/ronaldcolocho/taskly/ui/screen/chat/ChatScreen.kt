@@ -60,7 +60,10 @@ import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import coil.compose.AsyncImage
 import com.ronaldcolocho.taskly.audio.AudioPlayerController
 import com.ronaldcolocho.taskly.audio.AudioTrack
@@ -121,6 +124,8 @@ fun ChatScreen(
     threadRootMessageId: String? = null
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     val drafts by viewModel.drafts.collectAsStateWithLifecycle()
     val conversations by viewModel.conversations.collectAsStateWithLifecycle()
     val automaticDownloadsEnabled by viewModel.automaticDownloadsEnabled.collectAsStateWithLifecycle()
@@ -305,10 +310,14 @@ fun ChatScreen(
                     if (!isMessageJumpPending) viewModel.loadNewerHistoryWhenVisible(visibleIds)
                 }
             }
-            LaunchedEffect(listState, messagesById) {
-                snapshotFlow {
-                    listState.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? String }.toSet()
-                }.distinctUntilChanged().collect(viewModel::markVisibleMessages)
+            val currentReadState by rememberUpdatedState(state)
+            LaunchedEffect(listState, lifecycle, isOnline) {
+                if (!isOnline) return@LaunchedEffect
+                lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                    snapshotFlow {
+                        listState.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? String }.toSet() to currentReadState
+                    }.collect { (visibleIds, _) -> viewModel.markVisibleMessages(visibleIds) }
+                }
             }
             val isGroup = state.conversation.isGroup
             val peerId = state.conversation.participantIds.firstOrNull { it != state.currentUserId }
@@ -794,7 +803,7 @@ fun ChatScreen(
                         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
                     ) {
                         Text(
-                            "Mensajes no leidos - tocar para ir al primero",
+                            "Mensajes no leídos - tocar para ir al primero",
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp),
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                             fontSize = 12.sp,
@@ -934,7 +943,7 @@ fun ChatScreen(
                                     ) {
                                         Surface(shape = RoundedCornerShape(14.dp), color = Indigo600) {
                                             Text(
-                                                "Mensajes no leidos",
+                                                "Mensajes no leídos",
                                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
                                                 color = MaterialTheme.colorScheme.onPrimary,
                                                 fontSize = 11.sp,
@@ -1426,9 +1435,10 @@ private fun ChatHeader(
                 }
 
                 Box(modifier = Modifier.size(42.dp)) {
-                    if (!isGroup && peerPhoto != null && peerPhoto.isNotBlank()) {
+                    val photo = if (isGroup) conversation.photoURL else peerPhoto
+                    if (!photo.isNullOrBlank()) {
                         AsyncImage(
-                            model = peerPhoto,
+                            model = photo,
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize().clip(CircleShape)

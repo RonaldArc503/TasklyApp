@@ -6,7 +6,6 @@ import com.ronaldcolocho.taskly.domain.model.ChatSearchHit
 import com.ronaldcolocho.taskly.domain.model.ConversationUserState
 import com.ronaldcolocho.taskly.domain.model.ConversationReceipt
 import com.ronaldcolocho.taskly.domain.model.PinnedMessage
-import com.ronaldcolocho.taskly.domain.model.UserProfile
 import com.ronaldcolocho.taskly.domain.repository.IChatRepository
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flatMapLatest
@@ -101,13 +100,6 @@ class GetMessageWindowByIdUseCase @Inject constructor(
         messageId = messageId,
         windowSize = windowSize
     )
-}
-
-class FindOrCreateDirectConversationUseCase @Inject constructor(
-    private val repository: IChatRepository
-) {
-    suspend operator fun invoke(currentUser: UserProfile, otherUser: UserProfile): Result<String> =
-        repository.findOrCreateDirectConversation(currentUser, otherUser)
 }
 
 class SubscribeConversationStatesUseCase @Inject constructor(

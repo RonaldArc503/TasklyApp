@@ -43,11 +43,19 @@ interface IChatRepository {
         currentUser: UserProfile
     ): Result<String>
 
+    suspend fun createGroup(currentUser: UserProfile, name: String, members: List<UserProfile>, photoUrl: String = ""): Result<String>
+    suspend fun addGroupMembers(conversationId: String, userId: String, members: List<UserProfile>): Result<Unit>
+    suspend fun editGroup(conversationId: String, userId: String, name: String? = null, photoUrl: String? = null): Result<Unit>
+    suspend fun removeGroupMember(conversationId: String, userId: String, memberId: String): Result<Unit>
+    suspend fun disbandGroup(conversationId: String, userId: String): Result<Unit>
+
     fun subscribeConversationStates(
         userId: String,
         conversationIds: Set<String>
     ): Flow<Map<String, ConversationUserState>>
     fun getPinnedConversations(userId: String, limit: Long): Flow<List<ChatConversation>>
+    fun observeArchivedCount(userId: String): Flow<Int>
+    suspend fun getLastMessageForPreview(conversationId: String, userId: String, timestamp: Long): ChatMessage?
     suspend fun getArchivedConversations(
         userId: String,
         beforeArchivedAt: Long?,

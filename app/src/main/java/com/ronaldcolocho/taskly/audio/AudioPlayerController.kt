@@ -42,6 +42,8 @@ import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
 
+private val sleepTimerPresetsMs = listOf(15L, 30L, 45L, 60L, 120L).map { it * 60_000L }
+
 @Singleton
 class AudioPlayerController @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -474,6 +476,15 @@ class AudioPlayerController @Inject constructor(
         }
     }
 
+    fun shuffleUpcoming() = withPlayer { player ->
+        val known = _state.value.tracks.associateBy(AudioTrack::id)
+        val live = (0 until player.mediaItemCount).map { index ->
+            player.getMediaItemAt(index).let { it.toAudioTrack(known[it.mediaId]) }
+        }
+        val mixed = shuffleUpcomingTracks(live, player.currentMediaItem?.mediaId)
+        if (mixed != live) reorderQueue(mixed)
+    }
+
     fun moveQueueItem(trackId: String, targetIndex: Int) {
         val tracks = _state.value.tracks.toMutableList()
         val from = tracks.indexOfFirst { it.id == trackId }
@@ -747,15 +758,21 @@ class AudioPlayerController @Inject constructor(
         }
     }
 
+    fun cycleSleepTimer() {
+        val durationMs = _state.value.sleepTimerDurationMs ?: 0L
+        val nextDurationMs = sleepTimerPresetsMs.firstOrNull { it > durationMs }
+        if (nextDurationMs == null) cancelSleepTimer() else startSleepTimer(nextDurationMs)
+    }
+
     fun startSleepTimer(durationMs: Long) {
         if (durationMs <= 0L) return
         sleepTimerJob?.cancel()
         val endAt = System.currentTimeMillis() + durationMs
-        _state.update { it.copy(sleepTimerEndAt = endAt) }
+        _state.update { it.copy(sleepTimerEndAt = endAt, sleepTimerDurationMs = durationMs) }
         sleepTimerJob = scope.launch {
             delay(durationMs)
             withPlayer { it.pause() }
-            _state.update { it.copy(playing = false, sleepTimerEndAt = null) }
+            _state.update { it.copy(playing = false, sleepTimerEndAt = null, sleepTimerDurationMs = null) }
             sleepTimerJob = null
         }
     }
@@ -763,7 +780,7 @@ class AudioPlayerController @Inject constructor(
     fun cancelSleepTimer() {
         sleepTimerJob?.cancel()
         sleepTimerJob = null
-        _state.update { it.copy(sleepTimerEndAt = null) }
+        _state.update { it.copy(sleepTimerEndAt = null, sleepTimerDurationMs = null) }
     }
 
     fun next() {

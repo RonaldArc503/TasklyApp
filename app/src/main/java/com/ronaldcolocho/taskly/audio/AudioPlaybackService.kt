@@ -22,6 +22,7 @@ import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.*
 
 @AndroidEntryPoint
+@androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
 class AudioPlaybackService : MediaSessionService() {
 
     @Inject lateinit var onlineMusic: OnlineMusicRepository

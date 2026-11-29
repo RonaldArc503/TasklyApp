@@ -16,6 +16,7 @@ let checks = 0;
 async function allow(operation) { await assertSucceeds(operation); checks++; }
 async function deny(operation) { await assertFails(operation); checks++; }
 try {
+  await env.clearFirestore();
   const alice = env.authenticatedContext('rules-alice').firestore();
   const bob = env.authenticatedContext('rules-bob').firestore();
   const outsider = env.authenticatedContext('rules-outsider').firestore();
@@ -122,6 +123,17 @@ try {
   await allow(setDoc(group, { participantIds: ['rules-alice', 'rules-bob'], kind: 'group', name: 'Group', createdAt: 1, members: {} }));
   await allow(updateDoc(group, { participantIds: ['rules-alice', 'rules-bob', 'rules-outsider'], 'members.rules-outsider': { displayName: 'Invited' } }));
   await allow(updateDoc(doc(bob, group.path), { participantIds: ['rules-alice', 'rules-outsider'] }));
+  const outsiderGroup = doc(outsider, group.path);
+  await allow(updateDoc(outsiderGroup, { 'members.rules-outsider': { displayName: 'Updated profile' } }));
+  await deny(updateDoc(outsiderGroup, { name: 'Sin permiso' }));
+  await deny(updateDoc(outsiderGroup, { photoURL: 'https://example.test/avatar.jpg' }));
+  await deny(updateDoc(outsiderGroup, { participantIds: ['rules-outsider'] }));
+  await deny(updateDoc(outsiderGroup, { participantIds: ['rules-alice', 'rules-outsider', 'rules-bob'] }));
+  await allow(updateDoc(group, { name: 'Grupo editado', photoURL: 'https://example.test/avatar.jpg' }));
+  await allow(updateDoc(group, { participantIds: ['rules-outsider'] }));
+  await deny(getDoc(group));
+  await allow(updateDoc(outsiderGroup, { participantIds: [], members: {}, unread: {} }));
+  await deny(getDoc(outsiderGroup));
   const lease = db => doc(db, 'mediaCleanupControl', 'lease');
   await deny(setDoc(lease(alice), { until: new Date() }));
   await env.withSecurityRulesDisabled(context =>

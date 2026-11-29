@@ -103,13 +103,15 @@ private val ExploreGenres = listOf(
 internal fun MusicDiscoverScreen(
     controller: AudioPlayerController,
     onBack: () -> Unit,
-    viewModel: MusicDiscoverViewModel = hiltViewModel()
+    viewModel: MusicDiscoverViewModel = hiltViewModel(),
+    queuePicker: Boolean = false
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val favorites by viewModel.favorites.collectAsStateWithLifecycle()
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
     val downloads by viewModel.downloadStates.collectAsStateWithLifecycle()
     val player by controller.state.collectAsStateWithLifecycle()
+    val queuedIds = remember(player.tracks) { player.tracks.map { it.id }.toSet() }
     var playlistTrack by remember { mutableStateOf<MusicTrack?>(null) }
     var playlistName by rememberSaveable { mutableStateOf("") }
     val snackbar = remember { SnackbarHostState() }
@@ -183,7 +185,7 @@ internal fun MusicDiscoverScreen(
                         }
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = "Descubrir",
+                            text = if (queuePicker) "Añadir canciones" else "Descubrir",
                             fontFamily = BricolageGrotesque,
                             fontWeight = FontWeight.Bold,
                             fontSize = 28.sp,
@@ -459,8 +461,13 @@ internal fun MusicDiscoverScreen(
                         download = downloads[track.id],
                         isPlaying = isPlayingTrack && player.playing,
                         isCurrentTrack = isPlayingTrack,
+                        queuePicker = queuePicker,
+                        alreadyQueued = track.id in queuedIds,
                         onPlay = {
-                            if (isPlayingTrack) controller.toggleCurrent()
+                            if (queuePicker) {
+                                controller.addToQueueEnd(track.toAudioTrack())
+                                viewModel.feedback("Agregada al final de la cola")
+                            } else if (isPlayingTrack) controller.toggleCurrent()
                             else playTracks(controller, state.tracks, track)
                         },
                         onFavorite = { viewModel.favorite(track, track.id !in favorites) },
@@ -667,6 +674,8 @@ private fun MusicDiscoverRow(
     download: MediaDownloadState?,
     isPlaying: Boolean,
     isCurrentTrack: Boolean,
+    queuePicker: Boolean,
+    alreadyQueued: Boolean,
     onPlay: () -> Unit,
     onFavorite: () -> Unit,
     onPlaylist: () -> Unit,
@@ -679,7 +688,7 @@ private fun MusicDiscoverRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onPlay)
+            .clickable(enabled = !queuePicker || !alreadyQueued, onClick = onPlay)
             .padding(horizontal = 20.dp, vertical = 6.dp)
     ) {
         Row(
@@ -775,7 +784,12 @@ private fun MusicDiscoverRow(
                 }
             }
 
-            Box {
+            if (queuePicker) {
+                IconButton(enabled = !alreadyQueued, onClick = onPlay) {
+                    Icon(if (alreadyQueued) Icons.Default.Check else Icons.Default.AddToQueue,
+                        if (alreadyQueued) "En la cola" else "Añadir ${track.name} a la cola", tint = DiscoverTextSecondary)
+                }
+            } else Box {
                 IconButton(onClick = { menu = true }) {
                     Icon(
                         imageVector = Icons.Default.MoreVert,

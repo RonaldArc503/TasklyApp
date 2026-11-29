@@ -17,6 +17,7 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -27,9 +28,15 @@ import coil.compose.AsyncImage
 import com.ronaldcolocho.taskly.domain.model.ChatConversation
 import com.ronaldcolocho.taskly.domain.util.formatDayLabel
 import com.ronaldcolocho.taskly.domain.util.formatTime
-import com.ronaldcolocho.taskly.domain.util.sameDay
 import com.ronaldcolocho.taskly.ui.theme.*
+import com.ronaldcolocho.taskly.ui.util.avatarColor
 import com.ronaldcolocho.taskly.ui.util.initialsOf
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.TextStyle
+import java.time.temporal.ChronoUnit
+import java.util.Locale
 
 internal fun Modifier.chatDirectoryBackground() = background(ChatBackground).drawWithCache {
     val glow = Brush.radialGradient(
@@ -74,20 +81,37 @@ internal fun ChatConversation.chatTitle(uid: String): String = when {
         ?: name?.takeIf(String::isNotBlank) ?: "Usuario"
 }
 
-internal fun chatDirectoryTime(timestamp: Long): String =
-    if (timestamp <= 0L) "" else if (sameDay(timestamp, System.currentTimeMillis())) formatTime(timestamp)
-    else formatDayLabel(timestamp)
+internal fun chatDirectoryTime(timestamp: Long): String {
+    if (timestamp <= 0L) return ""
+    val zone = ZoneId.systemDefault()
+    val date = Instant.ofEpochMilli(timestamp).atZone(zone).toLocalDate()
+    val locale = Locale.forLanguageTag("es-SV")
+    return when (ChronoUnit.DAYS.between(date, LocalDate.now(zone))) {
+        0L -> formatTime(timestamp)
+        1L -> "Ayer"
+        in 2L..6L -> date.dayOfWeek.getDisplayName(TextStyle.SHORT, locale).trimEnd('.')
+            .replaceFirstChar { it.titlecase(locale) }
+        else -> formatDayLabel(timestamp)
+    }
+}
 
 @Composable
 internal fun ChatDirectoryAvatar(conversation: ChatConversation, uid: String, size: Dp, online: Boolean = false) {
     val title = conversation.chatTitle(uid)
     val self = conversation.isSelfChat(uid)
     val peer = conversation.participantIds.firstOrNull { it != uid }
-    val photo = if (self || conversation.isGroup) null else conversation.members[peer]?.photoURL?.takeIf(String::isNotBlank)
+    val photo = when {
+        self -> null
+        conversation.isGroup -> conversation.photoURL.takeIf(String::isNotBlank)
+        else -> conversation.members[peer]?.photoURL?.takeIf(String::isNotBlank)
+    }
     val colors = when {
         self -> listOf(Color(0xFF07835D), Color(0xFF047458))
         conversation.isGroup -> listOf(Color(0xFF087F88), Color(0xFF235CCD))
-        else -> listOf(Color(0xFF7947DB), Color(0xFF6238BE))
+        else -> {
+            val color = avatarColor(peer ?: conversation.id)
+            listOf(color, lerp(color, Color.Black, 0.18f))
+        }
     }
     Box(Modifier.size(size), contentAlignment = Alignment.Center) {
         Box(Modifier.fillMaxSize().clip(CircleShape).background(Brush.linearGradient(colors)), contentAlignment = Alignment.Center) {

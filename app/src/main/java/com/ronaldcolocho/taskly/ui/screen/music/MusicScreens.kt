@@ -37,6 +37,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -55,6 +56,7 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.outlined.Search
 import com.ronaldcolocho.taskly.audio.PlayerVisualEffect
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -93,11 +95,13 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -181,10 +185,8 @@ fun MusicScreen(
     }
 
     var selectedTrack by remember { mutableStateOf<MusicTrack?>(null) }
-    val trackNotice by trackActions.notice.collectAsStateWithLifecycle()
     val playlistNotice by playlistActions.notice.collectAsStateWithLifecycle()
     AddMusicToPlaylistDialog(selectedTrack, trackActions) { selectedTrack = null }
-    if (selectedTrack == null) MusicActionNotice(trackNotice, trackActions::clearNotice)
     MusicActionNotice(playlistNotice, playlistActions::clearNotice)
     var showCreate by remember { mutableStateOf(false) }
     var showVisualEffectsSheet by remember { mutableStateOf(false) }
@@ -254,19 +256,32 @@ fun MusicScreen(
 
     // Marea Theme Tokens
     val darkTheme = isSystemInDarkTheme()
-    val background = if (darkTheme) MareaBackgroundDark else MareaBackgroundLight
-    val surface    = if (darkTheme) MareaSurfaceDark    else MareaSurfaceLight
+    val isHome = selectedSection == MusicSection.HOME
+    val background = when {
+        !darkTheme -> MareaBackgroundLight
+        isHome -> MusicHomeBackground
+        else -> MareaBackgroundDark
+    }
+    val surface = when {
+        !darkTheme -> MareaSurfaceLight
+        isHome -> MusicHomeSurface
+        else -> MareaSurfaceDark
+    }
     val onSurface  = if (darkTheme) MareaOnSurfaceDark  else MareaOnSurfaceLight
     val secondary  = if (darkTheme) MareaSecondaryDark  else MareaSecondaryLight
     val lilac      = Color(0xFF8E80BA)  // Soft muted velvety lavender
     val peach      = Color(0xFFD49B85)  // Soft warm terracotta-almond
-    val mint       = Color(0xFF70A896)  // Soft muted sage/mint
+    val mint = when {
+        !isHome -> Color(0xFF70A896)
+        darkTheme -> MusicHomeAccent
+        else -> MusicHomeAccentLight
+    }
     val onAccent   = Color(0xFF0F2233)  // Deep readable dark navy
 
     // Continuous monotonic time driven by frame clock for fluid living tide in background
     var animTimeSec by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(animationsEnabled) {
-        if (!animationsEnabled) return@LaunchedEffect
+    LaunchedEffect(animationsEnabled, isHome) {
+        if (!animationsEnabled || isHome) return@LaunchedEffect
         var lastNanos = 0L
         while (true) {
             withFrameNanos { frameTimeNanos ->
@@ -282,10 +297,13 @@ fun MusicScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(background)
+            .background(Brush.verticalGradient(
+                0f to if (isHome && darkTheme) Color(0xFF1C3042) else background,
+                0.82f to background
+            ))
     ) {
         // Living ambient aura (calm ocean tides)
-        Canvas(modifier = Modifier.fillMaxSize()) {
+        if (!isHome) Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
             val phase = animTimeSec * 0.35f
@@ -340,6 +358,7 @@ fun MusicScreen(
                     MusicTopBar(
                         onBack = onNavigateBack,
                         sectionLabel = selectedSection.label,
+                        isHome = isHome,
                         searchPlaceholder = if (selectedSection == MusicSection.PLAYLISTS) "Buscar listas..." else "Buscar canciones...",
                         searchExpanded = searchExpanded,
                         searchQuery = if (selectedSection == MusicSection.PLAYLISTS) playlistQuery else libraryQuery,
@@ -447,66 +466,48 @@ fun MusicScreen(
                     )
                 }
 
-                if (selectedSection == MusicSection.HOME) {
+                if (isHome) {
                     if (playerState.currentTrack != null) item(key = "music_resume") {
-                        MusicResumeCard(playerState, surface, onSurface, mint,
+                        MusicResumeCard(playerState,
                             onToggle = audioController::toggleCurrent, onOpenPlayer = { onOpenPlayer("Música") })
                     }
                     val recentTracks = tracks.filter { it.lastPlayedAt > 0 }.sortedByDescending { it.lastPlayedAt }.take(10)
                     if (recentTracks.isNotEmpty()) {
                         item(key = "recent_title") {
                             Text("Escuchadas recientemente", color = onSurface, fontFamily = BricolageGrotesque,
-                                fontWeight = FontWeight.Bold, fontSize = 20.sp,
-                                modifier = Modifier.padding(horizontal = 22.dp, vertical = 14.dp))
+                                fontWeight = FontWeight.Bold, fontSize = 22.sp, lineHeight = 25.sp,
+                                modifier = Modifier.padding(start = 18.dp, end = 16.dp, top = 12.dp, bottom = 13.dp))
                         }
                         item(key = "recent_tracks") {
                             MostPlayedCarousel(recentTracks, playerState.currentTrack?.id, playerState.playing,
-                                animationsEnabled, surface, onSurface, mint, lilac,
+                                animationsEnabled, onSurface, secondary, mint,
                                 onTrackClick = { track ->
                                     playTracks(audioController, recentTracks, track)
                                     onOpenPlayer("Escuchadas recientemente")
                                 }, showRank = false)
                         }
                     }
-                    // ── "Las más escuchadas" section header ──────────────
-                    item {
-                        Spacer(Modifier.height(14.dp))
+                    item(key = "most_played_title") {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 22.dp),
+                            modifier = Modifier.fillMaxWidth()
+                                .padding(start = 18.dp, end = 16.dp, top = 16.dp, bottom = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Text(
-                                text = "Las más escuchadas",
-                                style = androidx.compose.ui.text.TextStyle(
-                                    fontFamily = BricolageGrotesque,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 20.sp
-                                ),
-                                color = onSurface
+                                "Las más escuchadas", color = onSurface, fontFamily = BricolageGrotesque,
+                                fontWeight = FontWeight.Bold, fontSize = 22.sp, lineHeight = 25.sp,
+                                modifier = Modifier.weight(1f, fill = false)
                             )
                             if (tracks.isNotEmpty()) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(mint.copy(alpha = 0.16f))
-                                        .padding(horizontal = 8.dp, vertical = 3.dp)
-                                ) {
-                                    Text(
-                                        text = "${tracks.size}",
-                                        style = androidx.compose.ui.text.TextStyle(
-                                            fontFamily = BricolageGrotesque,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 11.sp
-                                        ),
-                                        color = mint
-                                    )
-                                }
+                                Text(
+                                    "${tracks.size}", color = mint, fontFamily = BricolageGrotesque,
+                                    fontWeight = FontWeight.Bold, fontSize = 12.sp, lineHeight = 16.sp,
+                                    modifier = Modifier.background(mint.copy(alpha = 0.15f), CircleShape)
+                                        .padding(horizontal = 11.dp, vertical = 4.dp)
+                                )
                             }
                         }
-                        Spacer(Modifier.height(12.dp))
                     }
 
                     if (tracks.isEmpty()) {
@@ -532,10 +533,9 @@ fun MusicScreen(
                                 currentTrackId = playerState.currentTrack?.id,
                                 isPlaying = playerState.playing,
                                 animationsEnabled = animationsEnabled,
-                                surface = surface,
                                 onSurface = onSurface,
+                                secondary = secondary,
                                 mint = mint,
-                                lilac = lilac,
                                 onTrackClick = { track ->
                                     playTracks(audioController, tracks, track)
                                     onOpenPlayer("Las más escuchadas")
@@ -755,6 +755,7 @@ fun MusicScreen(
 private fun MusicTopBar(
     onBack: () -> Unit,
     sectionLabel: String,
+    isHome: Boolean,
     searchPlaceholder: String,
     searchExpanded: Boolean,
     searchQuery: String,
@@ -769,11 +770,12 @@ private fun MusicTopBar(
     onAccent: Color,
     onSettingsClick: () -> Unit
 ) {
+    val buttonSize = if (isHome) 48.dp else 44.dp
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .statusBarsPadding()
-            .padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 6.dp),
+            .padding(start = if (isHome) 16.dp else 18.dp, end = if (isHome) 16.dp else 18.dp, top = 12.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -781,13 +783,13 @@ private fun MusicTopBar(
             onClick = onBack,
             contentDescription = "Volver",
             surface = surface,
-            size = 44.dp
+            size = buttonSize
         ) {
             Icon(
-                Icons.AutoMirrored.Filled.ArrowBack,
+                if (isHome) Icons.AutoMirrored.Filled.KeyboardArrowLeft else Icons.AutoMirrored.Filled.ArrowBack,
                 contentDescription = null,
                 tint = onSurface,
-                modifier = Modifier.size(20.dp)
+                modifier = Modifier.size(if (isHome) 23.dp else 20.dp)
             )
         }
 
@@ -873,7 +875,7 @@ private fun MusicTopBar(
                     style = androidx.compose.ui.text.TextStyle(
                         fontFamily = BricolageGrotesque,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 22.sp
+                        fontSize = if (isHome) 28.sp else 22.sp
                     ),
                     color = onSurface,
                     maxLines = 1,
@@ -883,9 +885,9 @@ private fun MusicTopBar(
                     text = sectionLabel,
                     style = androidx.compose.ui.text.TextStyle(
                         fontFamily = BricolageGrotesque,
-                        fontSize = 12.sp
+                        fontSize = if (isHome) 13.sp else 12.sp
                     ),
-                    color = onSurface.copy(alpha = 0.55f),
+                    color = if (isHome) secondary else onSurface.copy(alpha = 0.55f),
                     maxLines = 1
                 )
             }
@@ -895,13 +897,17 @@ private fun MusicTopBar(
             onClick = onSearchToggle,
             contentDescription = if (searchExpanded) "Cerrar búsqueda" else "Buscar",
             surface = surface,
-            size = 44.dp
+            size = buttonSize
         ) {
             Icon(
-                if (searchExpanded) Icons.Default.Close else Icons.Default.Search,
+                when {
+                    searchExpanded -> Icons.Default.Close
+                    isHome -> Icons.Outlined.Search
+                    else -> Icons.Default.Search
+                },
                 contentDescription = null,
                 tint = if (searchExpanded) onSurface else mint,
-                modifier = Modifier.size(20.dp)
+                modifier = Modifier.size(if (isHome) 23.dp else 20.dp)
             )
         }
 
@@ -909,13 +915,13 @@ private fun MusicTopBar(
             onClick = onSettingsClick,
             contentDescription = "Efectos visuales del reproductor",
             surface = surface,
-            size = 44.dp
+            size = buttonSize
         ) {
             Icon(
                 imageVector = Icons.Default.Tune,
                 contentDescription = null,
                 tint = mint,
-                modifier = Modifier.size(20.dp)
+                modifier = Modifier.size(if (isHome) 23.dp else 20.dp)
             )
         }
     }
@@ -928,30 +934,30 @@ private fun MostPlayedCarousel(
     currentTrackId: String?,
     isPlaying: Boolean,
     animationsEnabled: Boolean,
-    surface: Color,
     onSurface: Color,
+    secondary: Color,
     mint: Color,
-    lilac: Color,
     onTrackClick: (MusicTrack) -> Unit,
     showRank: Boolean = true
 ) {
+    val coverSize = (LocalConfiguration.current.screenWidthDp.dp * 0.32f).coerceIn(100.dp, 124.dp)
     LazyRow(
-        contentPadding = PaddingValues(horizontal = 22.dp),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         itemsIndexed(tracks, key = { _, track -> track.id }) { index, track ->
             val isActive = track.id == currentTrackId
             MostPlayedCard(
                 track = track,
+                coverSize = coverSize,
                 rank = if (showRank) index + 1 else 0,
                 isActive = isActive,
                 isPlaying = isActive && isPlaying,
                 animationsEnabled = animationsEnabled,
-                surface = surface,
                 onSurface = onSurface,
+                secondary = secondary,
                 mint = mint,
-                lilac = lilac,
                 onClick = { onTrackClick(track) }
             )
         }
@@ -961,41 +967,27 @@ private fun MostPlayedCarousel(
 @Composable
 private fun MostPlayedCard(
     track: MusicTrack,
+    coverSize: Dp,
     rank: Int,
     isActive: Boolean,
     isPlaying: Boolean,
     animationsEnabled: Boolean,
-    surface: Color,
     onSurface: Color,
+    secondary: Color,
     mint: Color,
-    lilac: Color,
     onClick: () -> Unit
 ) {
-    val cardScale by animateFloatAsState(
-        targetValue = if (isActive) 1.03f else 1f,
-        animationSpec = spring(dampingRatio = 0.65f),
-        label = "mostPlayedCardScale"
-    )
-
-    val coverShape = RoundedCornerShape(topStart = 20.dp, topEnd = 12.dp, bottomEnd = 22.dp, bottomStart = 14.dp)
+    val coverShape = RoundedCornerShape(18.dp)
 
     Column(
         modifier = Modifier
-            .width(124.dp)
-            .scale(cardScale)
+            .width(coverSize)
             .clickable(onClick = onClick),
         horizontalAlignment = Alignment.Start
     ) {
-        // Cover container with organic asymmetric corners
         Box(
             modifier = Modifier
-                .size(124.dp)
-                .shadow(
-                    elevation = if (isActive) 10.dp else 4.dp,
-                    shape = coverShape,
-                    ambientColor = Color.Black.copy(alpha = 0.35f),
-                    spotColor = Color.Black.copy(alpha = 0.40f)
-                )
+                .size(coverSize)
                 .clip(coverShape)
                 .background(
                     Brush.linearGradient(
@@ -1009,7 +1001,7 @@ private fun MostPlayedCard(
             if (track.thumbnailUrl.isNotBlank()) {
                 AsyncImage(
                     model = track.thumbnailUrl,
-                    contentDescription = track.name,
+                    contentDescription = null,
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop
                 )
@@ -1024,28 +1016,16 @@ private fun MostPlayedCard(
                 )
             }
 
-            // Active border & aura overlay
-            if (isActive) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .border(2.dp, mint, coverShape)
-                        .background(
-                            Brush.radialGradient(
-                                listOf(mint.copy(alpha = 0.20f), Color.Transparent)
-                            )
-                        )
-                )
-            }
+            if (isActive) Box(Modifier.matchParentSize().border(3.dp, mint, coverShape))
 
             // Rank glass badge at top-left
             if (rank > 0) Box(
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(6.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Color.Black.copy(alpha = 0.55f))
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                    .padding(8.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFF101C2A).copy(alpha = 0.8f))
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
@@ -1055,7 +1035,7 @@ private fun MostPlayedCard(
                         fontWeight = FontWeight.Bold,
                         fontSize = 11.sp
                     ),
-                    color = if (isActive) mint else if (rank <= 3) lilac else Color.White.copy(alpha = 0.9f)
+                    color = Color.White
                 )
             }
 
@@ -1092,17 +1072,18 @@ private fun MostPlayedCard(
             }
         }
 
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(6.dp))
 
         Text(
             text = track.name,
             style = androidx.compose.ui.text.TextStyle(
                 fontFamily = BricolageGrotesque,
-                fontWeight = if (isActive) FontWeight.Bold else FontWeight.SemiBold,
-                fontSize = 13.sp
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.sp,
+                lineHeight = 18.sp
             ),
             color = if (isActive) mint else onSurface,
-            maxLines = 2,
+            maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
 
@@ -1113,9 +1094,10 @@ private fun MostPlayedCard(
             text = playCountText,
             style = androidx.compose.ui.text.TextStyle(
                 fontFamily = BricolageGrotesque,
-                fontSize = 11.sp
+                fontSize = 12.sp,
+                lineHeight = 16.sp
             ),
-            color = onSurface.copy(alpha = 0.55f),
+            color = secondary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
@@ -1922,26 +1904,6 @@ private fun EmptyPlaylistState(onAdd: () -> Unit) {
 // ─────────────────────────────────────────────────────────────
 // Shared dialogs
 // ─────────────────────────────────────────────────────────────
-
-@Composable
-internal fun SleepTimerDialog(
-    active: Boolean,
-    onSet: (Long) -> Unit,
-    onCancel: () -> Unit,
-    onDismiss: () -> Unit
-) = AlertDialog(
-    onDismissRequest = onDismiss,
-    title = { Text("Apagado temporal") },
-    text = {
-        Column {
-            listOf(15L to "15 min", 30L to "30 min", 60L to "1 hora", 120L to "2 horas").forEach { (minutes, label) ->
-                TextButton(onClick = { onSet(minutes) }, modifier = Modifier.fillMaxWidth()) { Text(label) }
-            }
-        }
-    },
-    confirmButton = { if (active) TextButton(onClick = onCancel) { Text("Cancelar temporizador") } },
-    dismissButton = { TextButton(onClick = onDismiss) { Text("Cerrar") } }
-)
 
 @Composable
 internal fun DownloadedAudioDialog(

@@ -27,6 +27,19 @@ class DownloadCompleteReceiver : BroadcastReceiver() {
         val downloadId = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
         if (downloadId == -1L) return
 
+        val result = goAsync()
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                completeDownload(context, downloadId)
+            } catch (error: Exception) {
+                android.util.Log.e("DownloadCompleteReceiver", "Failed to register completed download", error)
+            } finally {
+                result?.finish()
+            }
+        }
+    }
+
+    private suspend fun completeDownload(context: Context, downloadId: Long) {
         val pending = DownloadTracker.getAndRemove(context, downloadId) ?: return
 
         val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager ?: return
@@ -79,9 +92,7 @@ class DownloadCompleteReceiver : BroadcastReceiver() {
                             sizeBytes = file.length(),
                             downloadedAt = System.currentTimeMillis()
                         )
-                        CoroutineScope(Dispatchers.IO).launch {
-                            downloadHistoryRepository.addDownloadedSong(song)
-                        }
+                        downloadHistoryRepository.addDownloadedSong(song)
                     }
                 }
             }
@@ -89,15 +100,16 @@ class DownloadCompleteReceiver : BroadcastReceiver() {
     }
 
     private fun extractDurationSeconds(file: File): Int {
+        val retriever = MediaMetadataRetriever()
         return try {
-            val retriever = MediaMetadataRetriever()
             retriever.setDataSource(file.absolutePath)
             val durStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
             val sec = (durStr?.toLongOrNull() ?: 0L) / 1000L
-            retriever.release()
             sec.toInt()
         } catch (_: Exception) {
             0
+        } finally {
+            retriever.release()
         }
     }
 }

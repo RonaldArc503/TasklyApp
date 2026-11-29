@@ -62,6 +62,15 @@ class ChatSyncRepositoryDeviceTest {
                 val receipt = owner.subscribeConversationReceipts(id).first { it[bob]?.lastReadAt == 100L }
                 assertEquals(first.id, receipt[bob]?.lastDeliveredMessageId)
                 assertEquals(0L, chat.get().await().getLong("unread.$bob"))
+                chat.update("unread.$bob", 1L).await()
+                reader.updateReadCursor(id, bob, first.id, first.createdAt, clearUnread = true).getOrThrow()
+                assertEquals(0L, chat.get().await().getLong("unread.$bob"))
+                val newer = first.copy(id = "new-during-read", text = "New incoming", createdAt = 200)
+                owner.sendMessage(id, alice, newer).getOrThrow()
+                reader.updateReadCursor(id, bob, first.id, first.createdAt, clearUnread = true).getOrThrow()
+                assertEquals(1L, chat.get().await().getLong("unread.$bob"))
+                reader.updateReadCursor(id, bob, newer.id, newer.createdAt, clearUnread = true).getOrThrow()
+                assertEquals(0L, chat.get().await().getLong("unread.$bob"))
                 // Old web schema: no conversationId and no global index documents.
                 val legacy = chat.collection("messages").document("legacy")
                 legacy.set(mapOf("senderId" to alice, "text" to "Old web", "createdAt" to 10L,

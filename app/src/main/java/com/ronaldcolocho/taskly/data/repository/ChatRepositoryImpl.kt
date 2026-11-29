@@ -8,6 +8,7 @@ import com.google.firebase.firestore.MetadataChanges
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.Source
+import com.google.firebase.firestore.snapshots
 import com.ronaldcolocho.taskly.data.mapper.toDomain
 import com.ronaldcolocho.taskly.data.mapper.toDto
 import com.ronaldcolocho.taskly.data.model.ChatConversationDto
@@ -24,6 +25,7 @@ import com.ronaldcolocho.taskly.domain.model.UserProfile
 import com.ronaldcolocho.taskly.domain.repository.IChatRepository
 import com.ronaldcolocho.taskly.domain.repository.IDeletedMessagesRepository
 import com.ronaldcolocho.taskly.domain.util.ChatSearchNormalizer
+import com.ronaldcolocho.taskly.domain.util.GroupNamePolicy
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -68,7 +70,7 @@ class ChatRepositoryImpl @Inject constructor(
             val convs = cached?.documents?.mapNotNull { doc ->
                 doc.toObject(ChatConversationDto::class.java)?.copy(id = doc.id)?.toDomain(userId)
             }.orEmpty().sortedWith(
-                compareByDescending<ChatConversation> { it.participantIds.size == 1 }
+                compareByDescending<ChatConversation> { !it.isGroup && it.participantIds.size == 1 }
                     .thenByDescending { it.lastMessageAt }
             )
             emitted = true
@@ -88,7 +90,7 @@ class ChatRepositoryImpl @Inject constructor(
                         val convs = snapshot.documents.mapNotNull { doc ->
                             doc.toObject(ChatConversationDto::class.java)?.copy(id = doc.id)?.toDomain(userId)
                         }.sortedWith(
-                            compareByDescending<ChatConversation> { it.participantIds.size == 1 }
+                            compareByDescending<ChatConversation> { !it.isGroup && it.participantIds.size == 1 }
                                 .thenByDescending { it.lastMessageAt }
                         )
                         emitted = true
@@ -110,7 +112,7 @@ class ChatRepositoryImpl @Inject constructor(
             documents.mapNotNull { doc ->
                 doc.toObject(ChatConversationDto::class.java)?.copy(id = doc.id)?.toDomain(userId)
             }.sortedWith(
-                compareByDescending<ChatConversation> { it.participantIds.size == 1 }
+                compareByDescending<ChatConversation> { !it.isGroup && it.participantIds.size == 1 }
                     .thenByDescending { it.lastMessageAt }
             )
 
@@ -177,7 +179,7 @@ class ChatRepositoryImpl @Inject constructor(
         return snapshot.documents.mapNotNull { doc ->
             doc.toObject(ChatConversationDto::class.java)?.copy(id = doc.id)?.toDomain(userId)
         }.filter { it.lastMessageAt < beforeTimestamp }
-            .sortedWith(compareByDescending<ChatConversation> { it.participantIds.size == 1 }.thenByDescending { it.lastMessageAt })
+            .sortedWith(compareByDescending<ChatConversation> { !it.isGroup && it.participantIds.size == 1 }.thenByDescending { it.lastMessageAt })
             .take(limit.toInt())
     }
 
@@ -465,7 +467,7 @@ class ChatRepositoryImpl @Inject constructor(
                 .documents
                 .firstOrNull { document ->
                     val kind = document.getString("kind") ?: "dm"
-                    kind == "dm" && document.getString("name") == null
+                    kind == "dm" && document.getString("name") == null && document.getBoolean("isGroup") != true
                 }
             if (existing != null) return@runCatching existing.id
         }
@@ -525,6 +527,108 @@ class ChatRepositoryImpl @Inject constructor(
         }.await()
     }
 
+    override suspend fun createGroup(
+        currentUser: UserProfile,
+        name: String,
+        members: List<UserProfile>,
+        photoUrl: String
+    ): Result<String> = runCatching {
+        val cleanName = name.trim()
+        require(cleanName.isNotEmpty()) { "Escribe un nombre para el grupo." }
+        require(GroupNamePolicy.length(cleanName) <= GroupNamePolicy.MAX_LENGTH) { "El nombre del grupo admite 25 caracteres." }
+        require(currentUser.uid.isNotBlank()) { "Tu perfil no está disponible." }
+        val participants = (listOf(currentUser) + members).filter { it.uid.isNotBlank() }.distinctBy(UserProfile::uid)
+        val now = System.currentTimeMillis()
+        val ref = firestore.collection("conversations").document()
+        ref.set(mapOf(
+            "participantIds" to participants.map(UserProfile::uid),
+            "members" to participants.associate { it.uid to groupMemberSnapshot(it) },
+            "unread" to participants.associate { it.uid to 0 },
+            "name" to cleanName,
+            "photoURL" to photoUrl,
+            "kind" to "group",
+            "isGroup" to true,
+            "lastMessage" to "",
+            "lastMessageAt" to now,
+            "createdAt" to now
+        )).await()
+        ref.id
+    }
+
+    override suspend fun addGroupMembers(
+        conversationId: String,
+        userId: String,
+        members: List<UserProfile>
+    ): Result<Unit> = runCatching {
+        val ref = firestore.collection("conversations").document(conversationId)
+        firestore.runTransaction { tx ->
+            val current = tx.get(ref)
+            val participants = (current.get("participantIds") as? List<*>).orEmpty().filterIsInstance<String>()
+            requireGroupAdmin(current, userId, participants)
+            val invited = members.filter { it.uid.isNotBlank() && it.uid !in participants }.distinctBy(UserProfile::uid)
+            if (invited.isNotEmpty()) {
+                val fields = invited.flatMap { profile ->
+                    listOf(FieldPath.of("members", profile.uid), groupMemberSnapshot(profile),
+                        FieldPath.of("unread", profile.uid), 0)
+                }
+                tx.update(ref, FieldPath.of("participantIds"),
+                    FieldValue.arrayUnion(*invited.map(UserProfile::uid).toTypedArray()), *fields.toTypedArray())
+            }
+        }.await()
+    }
+
+    private fun groupMemberSnapshot(profile: UserProfile) = mapOf(
+        "displayName" to profile.displayName,
+        "photoURL" to profile.photoURL,
+        "phone" to profile.phone
+    )
+
+    override suspend fun editGroup(conversationId: String, userId: String, name: String?, photoUrl: String?): Result<Unit> =
+        manageGroup(conversationId, userId) { tx, ref, _ ->
+            val fields = mutableMapOf<String, Any>()
+            name?.trim()?.let {
+                require(it.isNotEmpty() && GroupNamePolicy.length(it) <= GroupNamePolicy.MAX_LENGTH)
+                fields["name"] = it
+            }
+            photoUrl?.let { fields["photoURL"] = it }
+            if (fields.isNotEmpty()) tx.update(ref, fields)
+        }
+
+    override suspend fun removeGroupMember(conversationId: String, userId: String, memberId: String): Result<Unit> =
+        manageGroup(conversationId, userId) { tx, ref, participants ->
+            require(memberId != userId)
+            if (memberId in participants) tx.update(ref,
+                FieldPath.of("participantIds"), FieldValue.arrayRemove(memberId),
+                FieldPath.of("members", memberId), FieldValue.delete(),
+                FieldPath.of("unread", memberId), FieldValue.delete()
+            )
+        }
+
+    override suspend fun disbandGroup(conversationId: String, userId: String): Result<Unit> =
+        manageGroup(conversationId, userId) { tx, ref, _ ->
+            tx.update(ref, mapOf("participantIds" to emptyList<String>(),
+                "members" to emptyMap<String, Any>(), "unread" to emptyMap<String, Any>()))
+        }
+
+    private suspend fun manageGroup(
+        conversationId: String,
+        userId: String,
+        change: (com.google.firebase.firestore.Transaction, com.google.firebase.firestore.DocumentReference, List<String>) -> Unit
+    ): Result<Unit> = runCatching {
+        val ref = firestore.collection("conversations").document(conversationId)
+        firestore.runTransaction { tx ->
+            val snapshot = tx.get(ref)
+            val participants = (snapshot.get("participantIds") as? List<*>).orEmpty().filterIsInstance<String>()
+            requireGroupAdmin(snapshot, userId, participants)
+            change(tx, ref, participants)
+        }.await()
+    }
+
+    private fun requireGroupAdmin(snapshot: com.google.firebase.firestore.DocumentSnapshot, userId: String, participants: List<String>) {
+        require((snapshot.getString("kind") == "group" || snapshot.getBoolean("isGroup") == true) &&
+            participants.firstOrNull() == userId) { "Solo el administrador puede hacer este cambio." }
+    }
+
     override suspend fun getOrCreateSavedMessagesConversation(
         currentUser: UserProfile
     ): Result<String> = runCatching {
@@ -539,7 +643,7 @@ class ChatRepositoryImpl @Inject constructor(
 
         val existing = querySnapshot.documents.firstOrNull { doc ->
             val participants = doc.get("participantIds") as? List<*> ?: emptyList<Any>()
-            val isGroup = doc.getBoolean("isGroup") ?: false
+            val isGroup = doc.getString("kind") == "group" || doc.getBoolean("isGroup") == true || doc.getString("name") != null
             !isGroup && (participants.size == 1 || (participants.size == 2 && participants.all { it == currentUser.uid }))
         }
         if (existing != null) return@runCatching existing.id
@@ -628,6 +732,18 @@ class ChatRepositoryImpl @Inject constructor(
                 }
             }
         awaitClose { listener.remove() }
+    }
+
+    override fun observeArchivedCount(userId: String): Flow<Int> = firestore.collection("users").document(userId)
+        .collection(CHAT_STATES_COLLECTION).whereEqualTo("archived", true).snapshots().map { it.size() }
+
+    override suspend fun getLastMessageForPreview(conversationId: String, userId: String, timestamp: Long): ChatMessage? {
+        val doc = firestore.collection("conversations").document(conversationId).collection("messages")
+            .whereEqualTo("createdAt", timestamp).limit(2).get(Source.DEFAULT).await().documents.singleOrNull()
+            ?: return null
+        val message = doc.toObject(ChatMessageDto::class.java)?.copy(id = doc.id)?.toDomain(userId) ?: return null
+        return message.withoutHiddenAttachments(deletedMessages.hiddenAttachments(userId, conversationId))
+            ?: message.copy(attachments = emptyList())
     }
 
     override suspend fun getArchivedConversations(
@@ -732,7 +848,7 @@ class ChatRepositoryImpl @Inject constructor(
         val group = firestore.collection("conversations").document(conversationId)
         firestore.runTransaction { transaction ->
             val snapshot = transaction.get(group)
-            require(snapshot.getString("kind") == "group")
+            require(snapshot.getString("kind") == "group" || snapshot.getBoolean("isGroup") == true)
             require(userId in (snapshot.get("participantIds") as? List<*>).orEmpty())
             transaction.update(group,
                 FieldPath.of("participantIds"), FieldValue.arrayRemove(userId),
@@ -1222,6 +1338,7 @@ class ChatRepositoryImpl @Inject constructor(
         val receiptRef = conversationRef.collection(RECEIPTS_COLLECTION).document(userId)
         firestore.runTransaction { transaction ->
             val receipt = transaction.get(receiptRef)
+            val conversation = if (read && clearUnread) transaction.get(conversationRef) else null
             val field = if (read) "lastReadAt" else "lastDeliveredAt"
             val current = receipt.getLong(field) ?: 0L
             if (timestamp > current) {
@@ -1236,11 +1353,13 @@ class ChatRepositoryImpl @Inject constructor(
                         data["lastDeliveredAt"] = timestamp
                         data["lastDeliveredMessageId"] = messageId
                     }
-                    if (clearUnread) {
-                        transaction.update(conversationRef, "unread.$userId", 0)
-                    }
                 }
                 transaction.set(receiptRef, data, SetOptions.merge())
+            }
+            if (conversation != null && (conversation.getLong("unread.$userId") ?: 0L) > 0L &&
+                (conversation.getLong("lastMessageAt") ?: 0L) <= maxOf(current, timestamp)
+            ) {
+                transaction.update(conversationRef, "unread.$userId", 0)
             }
         }.await()
     }

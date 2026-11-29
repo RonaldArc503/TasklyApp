@@ -1,5 +1,6 @@
 // Run against a local demo Firestore emulator only; see docs/MUSICA_LISTAS_OFFLINE_2026-11-03.md.
 import { createRequire } from 'node:module';
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import path from 'node:path';
@@ -19,10 +20,16 @@ try {
   const bob = env.authenticatedContext('bob').firestore();
   const guest = env.unauthenticatedContext().firestore();
   const listPath = 'users/alice/playlists/one';
+  const song = { mediaId: 'taskly/alice/canción', url: 'https://example.invalid/audio' };
+  const trackPath = `${listPath}/tracks/${createHash('sha256').update(song.mediaId).digest('hex')}`;
   const token = 'a123456789abcdef0123456789abcdef';
   const sharePath = `sharedMusicPlaylists/${token}`;
   await setDoc(doc(alice, listPath), { userId: 'alice', name: 'Private list' });
-  await setDoc(doc(alice, `${listPath}/tracks/song`), { mediaId: 'song', url: 'https://example.invalid/audio' });
+  await assertSucceeds(setDoc(doc(alice, trackPath), song));
+  await assertFails(setDoc(doc(alice, `${listPath}/tracks/duplicate`), song));
+  await assertFails(setDoc(doc(alice, `${listPath}/tracks/taskly/alice/duplicate`), song));
+  await assertFails(updateDoc(doc(alice, trackPath), { mediaId: 'different-song' }));
+  await assertSucceeds(updateDoc(doc(alice, trackPath), { position: 20 }));
   await assertFails(getDoc(doc(bob, listPath)));
   await assertFails(getDocs(collection(bob, `${listPath}/tracks`)));
   await assertFails(setDoc(doc(bob, sharePath), { ownerId: 'alice', playlistId: 'one' }));
@@ -40,7 +47,7 @@ try {
   await assertFails(getDoc(doc(guest, listPath)));
   await assertFails(updateDoc(doc(bob, listPath), { name: 'Hijacked' }));
   await assertFails(setDoc(doc(bob, `${listPath}/tracks/other`), { mediaId: 'other' }));
-  await assertFails(deleteDoc(doc(bob, `${listPath}/tracks/song`)));
+  await assertFails(deleteDoc(doc(bob, trackPath)));
   await assertFails(updateDoc(doc(alice, sharePath), { playlistId: 'other' }));
   await assertFails(deleteDoc(doc(bob, sharePath)));
   await assertSucceeds(setDoc(doc(bob, `users/bob/playlists/shared_${token}`), {
@@ -51,5 +58,5 @@ try {
   await deleteDoc(doc(alice, sharePath));
   await assertFails(getDoc(doc(bob, listPath)));
   await assertFails(getDocs(collection(bob, `${listPath}/tracks`)));
-  console.log('PASS: shared playlist rules (private/public reads, cross-user writes, saving and revocation).');
+  console.log('PASS: playlist track uniqueness and shared playlist permissions.');
 } finally { await env.cleanup(); }

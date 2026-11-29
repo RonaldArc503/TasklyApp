@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Alarm
@@ -33,31 +34,35 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.ronaldcolocho.taskly.audio.AudioTrack
-import com.ronaldcolocho.taskly.domain.model.LyricsLookup
 import com.ronaldcolocho.taskly.domain.model.OnlineMusicSource
+import com.ronaldcolocho.taskly.domain.model.SongLyrics
 import com.ronaldcolocho.taskly.domain.model.activeLyricsLine
 import com.ronaldcolocho.taskly.ui.theme.MareaContextStyle
 import com.ronaldcolocho.taskly.ui.theme.MareaQueueSubtitleStyle
 import com.ronaldcolocho.taskly.ui.theme.MareaQueueTitleStyle
 
 @Composable
-internal fun MusicLyricsPreview(state: MusicLyricsState, positionMs: Long, accent: Color, onOpen: () -> Unit) {
-    val lyrics = (state.result as? LyricsLookup.Found)?.lyrics?.takeUnless { it.instrumental } ?: return
+internal fun MusicLyricsPreview(lyrics: SongLyrics, positionMs: Long, accent: Color, onOpen: () -> Unit) {
     val line = if (lyrics.lines.isEmpty()) lyrics.displayText.lineSequence().firstOrNull { it.isNotBlank() }
         else lyrics.lines.getOrNull(activeLyricsLine(lyrics.lines, positionMs))?.text
     val shape = RoundedCornerShape(17.dp)
     Row(
-        modifier = Modifier.fillMaxWidth(0.88f).padding(top = 4.dp).clip(shape)
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp).clip(shape)
             .background(accent.copy(alpha = 0.09f)).border(1.dp, accent.copy(alpha = 0.3f), shape)
             .clickable(role = Role.Button, onClickLabel = "Abrir letra", onClick = onOpen)
             .heightIn(min = 48.dp).padding(horizontal = 14.dp).testTag("music_lyrics_preview"),
@@ -80,7 +85,7 @@ internal fun MusicPlayerFeedback(message: String, color: Color, modifier: Modifi
 
 @Composable
 internal fun MusicPlayerToolRow(
-    track: AudioTrack?, timerActive: Boolean, secondary: Color, accent: Color,
+    track: AudioTrack?, timerDurationMs: Long?, secondary: Color, accent: Color,
     onEffects: () -> Unit, onSleepTimer: () -> Unit
 ) {
     val context = LocalContext.current
@@ -91,12 +96,49 @@ internal fun MusicPlayerToolRow(
         IconButton(onClick = onEffects) {
             Icon(Icons.Default.Tune, "Efectos visuales del reproductor", tint = secondary)
         }
-        IconButton(enabled = track != null, onClick = onSleepTimer) {
-            Icon(Icons.Default.Alarm, if (timerActive) "Temporizador activo" else "Temporizador",
-                tint = if (timerActive) accent else secondary)
-        }
+        MusicSleepTimerButton(timerDurationMs, secondary, accent, onSleepTimer, enabled = track != null)
         IconButton(enabled = track != null, onClick = { track?.let { shareMusicTrack(context, it) } }) {
             Icon(Icons.Default.IosShare, "Compartir canción", tint = secondary)
+        }
+    }
+}
+
+@Composable
+internal fun MusicSleepTimerButton(
+    timerDurationMs: Long?,
+    inactiveColor: Color,
+    accent: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector = Icons.Default.Alarm,
+    enabled: Boolean = true
+) {
+    val timerLabel = timerDurationMs?.let { durationMs ->
+        val minutes = durationMs / 60_000L
+        if (minutes % 60L == 0L) "${minutes / 60} h" else "$minutes min"
+    }
+    Column(
+        modifier = modifier
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics {
+                contentDescription = "Temporizador"
+                stateDescription = timerLabel ?: "Apagado"
+            }
+            .padding(horizontal = 5.dp, vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)
+    ) {
+        Icon(
+            icon, contentDescription = null, modifier = Modifier.size(24.dp),
+            tint = if (timerLabel != null) accent else inactiveColor
+        )
+        if (timerLabel != null) {
+            Text(
+                timerLabel, color = accent, maxLines = 1, softWrap = false,
+                style = MareaContextStyle.copy(fontSize = 11.sp, lineHeight = 14.sp),
+                modifier = Modifier.clearAndSetSemantics {}
+            )
         }
     }
 }

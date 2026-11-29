@@ -126,8 +126,11 @@ fun ForwardSheet(
                             isSelf -> "Mensajes guardados"
                             else -> conv.members[otherId]?.displayName ?: "Usuario"
                         }
-                        val photoUrl = if (isGroup || isSelf) null
-                        else conv.members[otherId]?.photoURL?.takeIf { it.isNotBlank() }
+                        val photoUrl = when {
+                            isSelf -> null
+                            isGroup -> conv.photoURL.takeIf(String::isNotBlank)
+                            else -> conv.members[otherId]?.photoURL?.takeIf(String::isNotBlank)
+                        }
                         val isSelected = conv.id in selected
 
                         Row(

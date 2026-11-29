@@ -11,6 +11,7 @@ import com.ronaldcolocho.taskly.domain.model.OnlineMusicSource
 import java.io.IOException
 
 /** Resolves on the Media3 loader thread, after the outer cache has served any local ranges. */
+@androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
 internal class MusicStreamDataSource(
     private val upstream: DataSource,
     private val music: OnlineMusicRepository

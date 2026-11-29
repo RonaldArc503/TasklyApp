@@ -1,18 +1,29 @@
 package com.ronaldcolocho.taskly.ui.screen.reminders
 
+import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.ronaldcolocho.taskly.data.alarm.ReminderAlarmManager
 import com.ronaldcolocho.taskly.domain.model.reminder.Receipt
 import com.ronaldcolocho.taskly.domain.model.reminder.Reminder
+import com.ronaldcolocho.taskly.domain.model.reminder.ReminderRepeatType
+import com.ronaldcolocho.taskly.domain.model.reminder.nextReminderOccurrenceAfter
+import com.ronaldcolocho.taskly.domain.model.reminder.reminderTriggerTime
 import com.ronaldcolocho.taskly.domain.repository.ICloudinaryRepository
 import com.ronaldcolocho.taskly.domain.usecase.profile.GetCurrentUserIdUseCase
 import com.ronaldcolocho.taskly.domain.usecase.reminder.*
+import com.ronaldcolocho.taskly.util.FileUtil
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.time.Instant
+import java.time.ZoneId
 import javax.inject.Inject
 
 sealed interface RemindersUiState {
@@ -36,13 +47,16 @@ class RemindersViewModel @Inject constructor(
     private val removeReceiptUseCase: RemoveReceiptUseCase,
     private val getCurrentUserIdUseCase: GetCurrentUserIdUseCase,
     private val cloudinaryRepository: ICloudinaryRepository,
-    private val alarmManager: ReminderAlarmManager
+    private val alarmManager: ReminderAlarmManager,
+    @ApplicationContext private val context: Context
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow<RemindersUiState>(
         RemindersUiState.Success(emptyList(), isRefreshing = true)
     )
     val uiState: StateFlow<RemindersUiState> = _uiState.asStateFlow()
+    private val _saving = MutableStateFlow(false)
+    val saving = _saving.asStateFlow()
 
     private val currentUserId = getCurrentUserIdUseCase()
     private val activeReminders = MutableStateFlow<List<Reminder>>(emptyList())
@@ -53,25 +67,32 @@ class RemindersViewModel @Inject constructor(
     }
 
     private fun loadReminders() {
-        if (currentUserId == null) return
+        if (currentUserId == null) {
+            _uiState.value = RemindersUiState.Success(emptyList(), error = "No hay una sesión activa.")
+            return
+        }
         viewModelScope.launch {
-            getCompletedRemindersUseCase(currentUserId).collect { completed ->
-                completedReminders.value = completed
-                val state = _uiState.value as? RemindersUiState.Success ?: return@collect
-                _uiState.value = state.copy(completedItems = completed)
-            }
+            getCompletedRemindersUseCase(currentUserId)
+                .catch { showError("No se pudieron cargar los recordatorios completados.") }
+                .collect { completed ->
+                    completedReminders.value = completed
+                    val state = _uiState.value as? RemindersUiState.Success ?: return@collect
+                    _uiState.value = state.copy(completedItems = completed)
+                }
         }
         viewModelScope.launch {
             var lastAlarmSignature: List<Triple<String, Long, String>>? = null
             getRemindersUseCase(currentUserId)
+                .catch {
+                    val state = _uiState.value as? RemindersUiState.Success ?: return@catch
+                    _uiState.value = state.copy(error = "No se pudieron cargar los recordatorios.", isRefreshing = false)
+                }
                 .collect { list ->
                 activeReminders.value = list
                 val alarmSignature = list.map { Triple(it.id, it.snoozedUntil.takeIf { t -> t > 0L } ?: it.dueDate, "${it.title}:${it.hasTime}") }.sortedBy { it.first }
                 if (alarmSignature != lastAlarmSignature) {
                     lastAlarmSignature = alarmSignature
-                    launch(kotlinx.coroutines.Dispatchers.Default) {
-                        alarmManager.scheduleAlarms(list)
-                    }
+                    withContext(Dispatchers.Default) { alarmManager.scheduleAlarms(list) }
                 }
 
                 // Sort by urgency, then dueDate, then createdAt
@@ -82,7 +103,8 @@ class RemindersViewModel @Inject constructor(
                     if (a.dueDate > 0 && b.dueDate > 0) return@sortedWith a.dueDate.compareTo(b.dueDate)
                     b.createdAt.compareTo(a.createdAt)
                 }
-                _uiState.value = RemindersUiState.Success(sorted, completedReminders.value, isRefreshing = false)
+                val error = (_uiState.value as? RemindersUiState.Success)?.error
+                _uiState.value = RemindersUiState.Success(sorted, completedReminders.value, error)
             }
         }
     }
@@ -91,88 +113,67 @@ class RemindersViewModel @Inject constructor(
         alarmManager.scheduleAlarms(activeReminders.value)
     }
 
-    fun addReminder(
+    fun saveReminder(
+        previous: Reminder?,
         title: String,
         dueDate: Long,
         hasTime: Boolean,
-        repeatType: com.ronaldcolocho.taskly.domain.model.reminder.ReminderRepeatType
+        repeatType: ReminderRepeatType,
+        image: Uri?,
+        onResult: (String?) -> Unit
     ) {
-        if (currentUserId == null) return
-        if (title.isBlank()) {
-            showError("Escribe el detalle del aviso.")
+        if (_saving.value) return
+        val uid = currentUserId
+        val invalid = when {
+            uid == null -> "No hay una sesión activa."
+            title.isBlank() -> "Escribe el detalle del aviso."
+            dueDate <= 0L -> "Selecciona una fecha para el recordatorio."
+            else -> null
+        }
+        if (invalid != null || uid == null) {
+            onResult(invalid)
             return
         }
-        if (dueDate <= 0L) {
-            showError("Selecciona una fecha para el recordatorio.")
-            return
-        }
+        _saving.value = true
         viewModelScope.launch {
-            try {
-                // Do not wait for the Firestore observer in this screen: the local alarm must
-                // exist before the user can leave or close the app.
-                val reminder = createReminderUseCase(currentUserId, title.trim(), dueDate, hasTime, repeatType)
-                alarmManager.scheduleReminder(reminder)
-            } catch (e: Exception) {
-                showError("No se pudo crear el recordatorio.")
-            }
-        }
-    }
-
-    fun updateDueDate(id: String, newDate: Long) {
-        if (currentUserId == null) return
-        viewModelScope.launch {
-            try {
-                val anchor = if (newDate > 0L) {
-                    java.time.Instant.ofEpochMilli(newDate).atZone(java.time.ZoneId.systemDefault()).dayOfMonth
-                } else 0
-                updateReminderUseCase(currentUserId, id, mapOf("dueDate" to newDate, "anchorDay" to anchor, "snoozedUntil" to 0L))
-                activeReminders.value.firstOrNull { it.id == id }?.let { reminder ->
-                    alarmManager.scheduleReminder(reminder.copy(dueDate = newDate, anchorDay = anchor, snoozedUntil = 0L))
-                }
-            } catch (e: Exception) {
-                // Ignore or show error
-            }
-        }
-    }
-
-    fun updateReminder(id: String, title: String, dueDate: Long, hasTime: Boolean, repeatType: com.ronaldcolocho.taskly.domain.model.reminder.ReminderRepeatType = com.ronaldcolocho.taskly.domain.model.reminder.ReminderRepeatType.NONE) {
-        if (currentUserId == null) return
-        if (title.isBlank()) {
-            showError("Escribe el detalle del aviso.")
-            return
-        }
-        viewModelScope.launch {
-            try {
-                val anchor = if (dueDate > 0L) {
-                    java.time.Instant.ofEpochMilli(dueDate).atZone(java.time.ZoneId.systemDefault()).dayOfMonth
-                } else 0
-                updateReminderUseCase(
-                    currentUserId,
-                    id,
-                    mapOf(
-                        "title" to title.trim(),
-                        "dueDate" to dueDate,
-                        "hasTime" to hasTime,
-                        "repeatType" to repeatType.name,
-                        "snoozedUntil" to 0L,
-                        "anchorDay" to anchor
+            val error = try {
+                val scheduleChanged = previous == null || previous.dueDate != dueDate ||
+                    previous.hasTime != hasTime || previous.repeatType != repeatType
+                val anchor = if (previous != null && previous.dueDate == dueDate) previous.effectiveAnchorDay
+                else Instant.ofEpochMilli(dueDate).atZone(ZoneId.systemDefault()).dayOfMonth
+                val triggerAt = reminderTriggerTime(dueDate, hasTime)
+                val now = System.currentTimeMillis()
+                val savedDate = if (scheduleChanged && repeatType != ReminderRepeatType.NONE && triggerAt <= now) {
+                    nextReminderOccurrenceAfter(triggerAt, repeatType, anchor, now)
+                } else dueDate
+                val saved = if (previous == null) {
+                    val receipt = image?.let { uploadReceiptFile(it, uid, allowPdf = false) }
+                    createReminderUseCase(uid, title.trim(), savedDate, hasTime, repeatType, anchor, listOfNotNull(receipt))
+                } else {
+                    val updated = previous.copy(
+                        title = title.trim(), dueDate = savedDate, hasTime = hasTime,
+                        repeatType = repeatType, anchorDay = anchor, snoozedUntil = if (scheduleChanged) 0L else previous.snoozedUntil
                     )
-                )
-                activeReminders.value.firstOrNull { it.id == id }?.let { reminder ->
-                    alarmManager.scheduleReminder(
-                        reminder.copy(
-                            title = title.trim(),
-                            dueDate = dueDate,
-                            hasTime = hasTime,
-                            repeatType = repeatType,
-                            snoozedUntil = 0L,
-                            anchorDay = anchor
-                        )
-                    )
+                    updateReminderUseCase(uid, previous.id, mapOf(
+                        "title" to updated.title, "dueDate" to updated.dueDate, "hasTime" to updated.hasTime,
+                        "repeatType" to updated.repeatType.name, "anchorDay" to anchor, "snoozedUntil" to updated.snoozedUntil
+                    ))
+                    updated
                 }
-            } catch (e: Exception) {
-                showError("No se pudo actualizar el recordatorio.")
+                runCatching { alarmManager.scheduleReminder(saved) }.onFailure {
+                    showError("Se guardó el recordatorio, pero no se pudo programar la alarma.")
+                }
+                null
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: ReceiptUploadException) {
+                error.message
+            } catch (_: Exception) {
+                "No se pudo guardar el recordatorio. Inténtalo de nuevo."
+            } finally {
+                _saving.value = false
             }
+            onResult(error)
         }
     }
 
@@ -180,8 +181,8 @@ class RemindersViewModel @Inject constructor(
         if (currentUserId == null) return
         viewModelScope.launch {
             try {
-                alarmManager.cancel(id)
                 deleteReminderUseCase(currentUserId, id)
+                alarmManager.cancel(id)
             } catch (e: Exception) {
                 showError("Error al eliminar.")
             }
@@ -252,42 +253,73 @@ class RemindersViewModel @Inject constructor(
         }
     }
 
-    fun snoozeReminder(id: String, minutes: Long) {
+    fun snoozeReminder(id: String, until: Long) {
         if (currentUserId == null) return
-        val until = System.currentTimeMillis() + minutes * 60_000L
         viewModelScope.launch {
             runCatching {
                 updateReminderUseCase(currentUserId, id, mapOf("snoozedUntil" to until))
                 activeReminders.value.firstOrNull { it.id == id }?.let { reminder ->
                     alarmManager.scheduleReminder(reminder.copy(snoozedUntil = until))
                 }
+            }.onFailure { showError("No se pudo posponer el recordatorio.") }
+        }
+    }
+
+    fun uploadReceipt(reminderId: String, uri: Uri) {
+        if (currentUserId == null) return
+        viewModelScope.launch {
+            try {
+                val receipt = uploadReceiptFile(uri, currentUserId, allowPdf = true)
+                addReceiptUseCase(currentUserId, reminderId, receipt)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: ReceiptUploadException) {
+                showError(error.message.orEmpty())
+            } catch (_: Exception) {
+                showError("No se pudo guardar el comprobante.")
             }
         }
     }
 
-    fun uploadReceipt(reminderId: String, file: File, kind: String) {
-        if (currentUserId == null) return
-        viewModelScope.launch {
+    private suspend fun uploadReceiptFile(uri: Uri, uid: String, allowPdf: Boolean): Receipt =
+        withContext(Dispatchers.IO) {
+            val resolver = context.contentResolver
+            val mimeType = resolver.getType(uri).orEmpty()
+            val kind = when {
+                mimeType.startsWith("image/") -> "image"
+                mimeType == "application/pdf" && allowPdf -> "pdf"
+                else -> throw ReceiptUploadException(if (allowPdf) "Selecciona una imagen o un PDF." else "Selecciona una imagen válida.")
+            }
+            val name = FileUtil.getDisplayName(context, uri)?.take(200) ?: if (kind == "image") "Imagen" else "Comprobante.pdf"
+            val extension = android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType)
+            val file = File.createTempFile("reminder-receipt-", extension?.let { ".$it" } ?: ".tmp", context.cacheDir)
             try {
-                val mimeType = if (kind == "pdf") "application/pdf" else "image/*"
-                val result = cloudinaryRepository.uploadFile(file, mimeType, currentUserId)
-                result.onSuccess { attachment ->
-                    val receipt = Receipt(
-                        publicId = attachment.publicId,
-                        url = attachment.url,
-                        name = file.name,
-                        size = attachment.size,
-                        kind = kind
-                    )
-                    addReceiptUseCase(currentUserId, reminderId, receipt)
-                }.onFailure {
-                    showError("Error al subir archivo.")
+                val input = resolver.openInputStream(uri) ?: throw ReceiptUploadException("No se pudo abrir el archivo.")
+                input.use { source ->
+                    file.outputStream().use { target ->
+                        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                        var copied = 0L
+                        var count = source.read(buffer)
+                        while (count != -1) {
+                            copied += count
+                            if (FileUtil.isTooBig(copied)) throw ReceiptUploadException("El archivo supera los 20 MB.")
+                            target.write(buffer, 0, count)
+                            count = source.read(buffer)
+                        }
+                        if (copied == 0L) throw ReceiptUploadException("El archivo está vacío.")
+                    }
                 }
-            } catch (e: Exception) {
-                showError("Error al subir archivo.")
+                val attachment = cloudinaryRepository.uploadFile(file, mimeType, uid).getOrElse {
+                    if (it is CancellationException) throw it
+                    throw ReceiptUploadException("No se pudo subir el archivo. Inténtalo de nuevo.")
+                }
+                Receipt(attachment.publicId, attachment.url, name, attachment.size, kind)
+            } finally {
+                file.delete()
             }
         }
-    }
+
+    private class ReceiptUploadException(message: String) : Exception(message)
 
     fun removeReceipt(reminderId: String, receipt: Receipt) {
         if (currentUserId == null) return

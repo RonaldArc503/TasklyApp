@@ -54,6 +54,15 @@ object AudioSessionCodec {
 
 data class AudioQueueEdit(val tracks: List<AudioTrack>, val currentIndex: Int, val positionMs: Long)
 
+internal fun shuffleUpcomingTracks(tracks: List<AudioTrack>, currentId: String?): List<AudioTrack> {
+    val firstUpcoming = tracks.indexOfFirst { it.id == currentId } + 1
+    val upcoming = tracks.drop(firstUpcoming)
+    if (upcoming.size < 2) return tracks
+    val shuffled = upcoming.shuffled().toMutableList()
+    if (shuffled == upcoming) java.util.Collections.swap(shuffled, 0, shuffled.lastIndex)
+    return tracks.take(firstUpcoming) + shuffled
+}
+
 fun planAudioQueueEdit(
     previous: List<AudioTrack>, currentId: String?, positionMs: Long, requested: List<AudioTrack>
 ): AudioQueueEdit {

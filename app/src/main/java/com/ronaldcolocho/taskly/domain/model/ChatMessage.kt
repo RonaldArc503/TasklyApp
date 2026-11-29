@@ -107,7 +107,8 @@ data class ChatConversation(
     val archivedAt: Long = 0L,
     val deletedThrough: Long? = null,
     val sharedDeletedThrough: Long? = null,
-    val isMuted: Boolean = false
+    val isMuted: Boolean = false,
+    val photoURL: String = ""
 ) {
     val historyCutoff: Long? get() = deletedThrough?.let { maxOf(it, sharedDeletedThrough ?: it) } ?: sharedDeletedThrough
     val isDeletedForMe: Boolean get() = historyCutoff?.let { lastMessageAt <= it } == true

@@ -65,13 +65,12 @@ class MusicLyricsDeviceTest {
                 activity.setContent {
                     TasklyTheme {
                         MusicLyricsPane(
-                            state = MusicLyricsState(result = LyricsLookup.Found(lyrics),
-                                translation = MusicLyricsTranslation.Shown(spanish)),
+                            lyrics = lyrics,
+                            translation = MusicLyricsTranslation.Shown(spanish),
                             positionMs = position.longValue,
                             onSurface = Color.White,
                             secondary = Color.LightGray,
-                            accent = Color.Cyan,
-                            onRetry = {}
+                            accent = Color.Cyan
                         )
                     }
                 }
@@ -131,6 +130,8 @@ class MusicLyricsDeviceTest {
                 val busyCalls = AtomicInteger()
                 val persistentBusyCalls = AtomicInteger()
                 val rejectedCalls = AtomicInteger()
+                val firstCalls = AtomicInteger()
+                val missingCalls = AtomicInteger()
                 val firstLine = "Nobody told us it would end this way"
                 val secondLine = "Walking home beneath the city lights"
                 val spanishLine = "El viento lleva mi canción"
@@ -145,17 +146,25 @@ class MusicLyricsDeviceTest {
                     thumbnailUrl = cover.toURI().toString(), artist = "Test Artist")
                 val secondCover = File(context.cacheDir, "player-cover-second.png").also { cover.copyTo(it, overwrite = true) }
                 val second = first.copy(id = "lyrics-test-second", name = "Second Song", thumbnailUrl = secondCover.toURI().toString())
+                val previous = first.copy(id = "queue-test-previous", name = "Previous Song")
+                val third = first.copy(id = "queue-test-third", name = "Third Song")
+                val queue = listOf(previous, first, second, third)
                 scenario.onActivity { activity ->
                     val http = OkHttpClient()
                     media = MediaCacheRepositoryImpl(context, http, OnlineMusicRepository(http))
                     runBlocking(Dispatchers.IO) {
-                        media.cacheLocalFile(first.id, wav, MediaKind.AUDIO)
-                        media.cacheLocalFile(second.id, wav, MediaKind.AUDIO)
+                        queue.forEach { media.cacheLocalFile(it.id, wav, MediaKind.AUDIO) }
                     }
                     controller = AudioPlayerController(context, MusicRepositoryImpl(context, FirebaseFirestore.getInstance(), media),
                         DownloadHistoryRepositoryImpl(context), FirebaseAuth.getInstance(), media, PlayerColorsController(context))
                     val api = OkHttpClient.Builder().addInterceptor { chain ->
                         val title = chain.request().url.queryParameter("track_name").orEmpty()
+                        if (title == "Test Song") firstCalls.incrementAndGet()
+                        if (title == "Missing Song") {
+                            missingCalls.incrementAndGet()
+                            return@addInterceptor Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                                .code(404).message("Missing fixture").body("{}".toResponseBody()).build()
+                        }
                         if (title == "Rejected Song") {
                             rejectedCalls.incrementAndGet()
                             return@addInterceptor Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
@@ -174,7 +183,7 @@ class MusicLyricsDeviceTest {
                             "French Song" -> "[00:00]Bonjour mon ami, nous marcherons au bord de la mer\\n[00:10]Je reviendrai demain matin pour te voir"
                             else -> "[00:00]Next song fixture\\n[00:10]Next song continuation"
                         }
-                        val body = """{"id":${if (title == "Test Song") 1 else 2},"trackName":"$title","artistName":"Test Artist","duration":60,"syncedLyrics":"$lines","instrumental":false}"""
+                        val body = """{"id":${if (title == "Test Song") 1 else 2},"trackName":"$title","artistName":"Test Artist","duration":60,"syncedLyrics":"$lines","instrumental":${title == "Instrumental Song"}}"""
                         Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
                             .body(body.toResponseBody("application/json".toMediaType())).build()
                     }.build()
@@ -184,7 +193,7 @@ class MusicLyricsDeviceTest {
                     activity.viewModelStore.put("lyrics-ui-test", lyrics)
                     favorites = MusicPlayerFavoritesViewModel(favoriteRepository, favoriteAccount, favoriteAccount.value)
                     activity.viewModelStore.put("favorites-ui-test", favorites)
-                    controller!!.updatePlaylist(listOf(first, second))
+                    controller!!.updatePlaylist(queue)
                     controller!!.playWithQueue(first)
                     activity.setContent { TasklyTheme { MusicPlayerScreen(controller!!, lyricsViewModel = lyrics, favoritesViewModel = favorites) } }
                 }
@@ -194,13 +203,50 @@ class MusicLyricsDeviceTest {
                 compose.waitUntil(15_000) { controller!!.state.value.nextTrack?.id == second.id }
                 compose.onNodeWithTag("music_up_next").assertIsDisplayed().performClick()
                 compose.onNodeWithText("Cola de reproducción").assertIsDisplayed()
+                compose.onNodeWithText("SONANDO AHORA").assertIsDisplayed()
+                compose.onNodeWithText("Previous Song").assertDoesNotExist()
+                compose.onNodeWithTag("music_queue_history").performClick()
+                compose.onNodeWithText("Previous Song").assertIsDisplayed()
+                compose.onNodeWithTag("music_queue_history").performClick()
+                compose.runOnIdle { controller!!.seek(5_000) }
+                compose.waitUntil(5000) { controller!!.state.value.currentTimeMs >= 5_000 }
+                compose.onNodeWithTag("music_queue_shuffle").performClick()
+                compose.waitUntil(5000) { controller!!.state.value.nextTrack?.id == third.id }
+                val mixed = controller!!.state.value
+                assertEquals(listOf(previous.id, first.id, third.id, second.id), mixed.tracks.map(AudioTrack::id))
+                assertEquals(first.id, mixed.currentTrack?.id)
+                assertTrue(mixed.playing && mixed.currentTimeMs >= 5_000)
+                val thirdBounds = compose.onNodeWithText(third.name).getUnclippedBoundsInRoot()
+                val secondBounds = compose.onNodeWithText(second.name).getUnclippedBoundsInRoot()
+                assertTrue(thirdBounds.top < secondBounds.top)
+                instrumentation.uiAutomation.takeScreenshot().let { bitmap ->
+                    File(context.getExternalFilesDir(null), "music-queue-layout-test.png").outputStream().use {
+                        bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+                    }
+                }
+                compose.onNodeWithTag("music_queue_shuffle").performClick()
+                compose.waitUntil(5000) { controller!!.state.value.nextTrack?.id == second.id }
+                compose.onNodeWithText("Añadir canciones").performClick()
+                compose.onNodeWithText("Añadir canciones").assertIsDisplayed()
+                compose.onNodeWithText("Cola de reproducción").assertDoesNotExist()
+                compose.onNodeWithContentDescription("Volver").performClick()
+                compose.onNodeWithText("Cola de reproducción").assertIsDisplayed()
                 instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
-                compose.onNodeWithContentDescription("Temporizador").performClick()
-                compose.onNodeWithText("15 min").performClick()
-                compose.waitUntil(5000) { controller!!.state.value.sleepTimerEndAt != null }
-                compose.onNodeWithContentDescription("Temporizador activo").performClick()
-                compose.onNodeWithText("Cancelar temporizador").performClick()
-                compose.waitUntil(5000) { controller!!.state.value.sleepTimerEndAt == null }
+                val timer = compose.onNodeWithContentDescription("Temporizador")
+                timer.assert(hasStateDescription("Apagado"))
+                for ((minutes, label) in listOf(15L to "15 min", 30L to "30 min", 45L to "45 min",
+                    60L to "1 h", 120L to "2 h")) {
+                    val beforeTap = System.currentTimeMillis()
+                    timer.performClick().assert(hasStateDescription(label))
+                    val durationMs = minutes * 60_000L
+                    assertEquals(durationMs, controller!!.state.value.sleepTimerDurationMs)
+                    val deadline = requireNotNull(controller!!.state.value.sleepTimerEndAt)
+                    assertTrue(deadline in (beforeTap + durationMs)..(System.currentTimeMillis() + durationMs))
+                    compose.onNode(isDialog()).assertDoesNotExist()
+                }
+                timer.performClick().assert(hasStateDescription("Apagado"))
+                assertNull(controller!!.state.value.sleepTimerEndAt)
+                assertNull(controller!!.state.value.sleepTimerDurationMs)
                 compose.waitUntil(15_000) { lyrics.state.value.result is LyricsLookup.Found }
                 compose.runOnIdle { controller!!.seek(11_000) }
                 compose.waitUntil(10_000) { controller!!.state.value.currentTimeMs in 11_000..14_000 }
@@ -310,44 +356,62 @@ class MusicLyricsDeviceTest {
                 compose.onNodeWithContentDescription("Cerrar").performScrollTo().performClick()
                 compose.onNodeWithTag("music_animation_cover").assertExists()
 
+                fun play(track: AudioTrack) = compose.runOnIdle {
+                    controller!!.updatePlaylist(listOf(track))
+                    controller!!.playWithQueue(track)
+                }
+                fun assertMusicModeWithoutLyrics() {
+                    compose.onNodeWithTag("music_lyrics_toggle").assertIsNotEnabled().assertIsNotSelected()
+                    compose.onNodeWithTag("music_player_music_tab").assertIsSelected()
+                    compose.onNodeWithTag("music_lyrics_pane").assertDoesNotExist()
+                    compose.onNodeWithTag("music_lyrics_preview").assertDoesNotExist()
+                    compose.onNodeWithTag("music_visual_stage").assertExists()
+                }
+                val instrumental = first.copy(id = "lyrics-test-instrumental", name = "Instrumental Song")
+                val missing = first.copy(id = "lyrics-test-missing", name = "Missing Song")
+                val rejected = first.copy(id = "lyrics-test-rejected", name = "Rejected Song")
                 val busy = first.copy(id = "lyrics-test-busy", name = "Busy Song")
                 val persistent = first.copy(id = "lyrics-test-always-busy", name = "Always Busy")
                 runBlocking(Dispatchers.IO) {
-                    media.cacheLocalFile(busy.id, wav, MediaKind.AUDIO)
-                    media.cacheLocalFile(persistent.id, wav, MediaKind.AUDIO)
+                    listOf(instrumental, missing, rejected, busy, persistent).forEach {
+                        media.cacheLocalFile(it.id, wav, MediaKind.AUDIO)
+                    }
                 }
-                compose.runOnIdle { controller!!.updatePlaylist(listOf(busy)); controller!!.playWithQueue(busy) }
-                compose.onNodeWithTag("music_lyrics_toggle").performClick()
-                compose.waitUntil(10_000) { lyrics.state.value.trackId == busy.id && lyrics.state.value.retrySeconds > 0 }
-                val seconds = lyrics.state.value.retrySeconds
-                compose.onNodeWithText("Reintentar").assertIsNotEnabled()
-                compose.runOnIdle { lyrics.retry() }
-                compose.waitUntil(6000) { lyrics.state.value.retrySeconds in 1 until seconds }
-                org.junit.Assert.assertEquals(1, busyCalls.get())
-                compose.waitUntil(10_000) { lyrics.state.value.trackId == busy.id && lyrics.state.value.result is LyricsLookup.Found }
-                org.junit.Assert.assertEquals(2, busyCalls.get())
-                compose.runOnIdle { controller!!.updatePlaylist(listOf(persistent)); controller!!.playWithQueue(persistent) }
-                compose.waitUntil(25_000) {
-                    lyrics.state.value.trackId == persistent.id && lyrics.state.value.result is LyricsLookup.Failed &&
-                        !lyrics.state.value.loading && lyrics.state.value.retrySeconds == 0 && persistentBusyCalls.get() == 3
-                }
-                // Wait for the rendered button, not the intermediate result before its countdown is published.
+                compose.onNodeWithTag("music_lyrics_toggle").assertIsEnabled().performClick().assertIsSelected()
+                play(instrumental)
                 compose.waitUntil(10_000) {
-                    compose.onAllNodesWithText("Reintentar").fetchSemanticsNodes().singleOrNull()?.config
-                        ?.contains(androidx.compose.ui.semantics.SemanticsProperties.Disabled) == false
+                    lyrics.state.value.trackId == instrumental.id &&
+                        (lyrics.state.value.result as? LyricsLookup.Found)?.lyrics?.instrumental == true
                 }
-                compose.onNodeWithText("Reintentar").assertIsEnabled()
-                org.junit.Assert.assertEquals(3, persistentBusyCalls.get())
-                val rejected = first.copy(id = "lyrics-test-rejected", name = "Rejected Song")
-                runBlocking(Dispatchers.IO) { media.cacheLocalFile(rejected.id, wav, MediaKind.AUDIO) }
-                compose.runOnIdle { controller!!.updatePlaylist(listOf(rejected)); controller!!.playWithQueue(rejected) }
-                compose.waitUntil(10_000) { lyrics.state.value.trackId == rejected.id && lyrics.state.value.retrySeconds > 0 }
-                org.junit.Assert.assertFalse(lyrics.state.value.autoRetry)
-                compose.onNodeWithText("No se pudo obtener la letra. LRCLIB: consulta rechazada (HTTP 401).").assertExists()
-                compose.waitUntil(10_000) { lyrics.state.value.retrySeconds == 0 }
-                compose.onNodeWithText("Reintentar").assertIsEnabled()
-                org.junit.Assert.assertEquals(1, rejectedCalls.get())
-                compose.onNodeWithTag("music_player_music_tab").performClick()
+                assertMusicModeWithoutLyrics()
+                compose.onNodeWithTag("music_lyrics_toggle").performTouchInput { click() }
+                compose.runOnIdle { lyrics.setShowing(true) }
+                assertMusicModeWithoutLyrics()
+                compose.onNodeWithText("Canción instrumental").assertDoesNotExist()
+
+                play(first)
+                compose.waitUntil(10_000) { lyrics.state.value.trackId == first.id && lyrics.state.value.readableLyrics != null }
+                compose.onNodeWithTag("music_player_music_tab").assertIsSelected()
+                compose.onNodeWithTag("music_lyrics_toggle").assertIsEnabled().performClick().assertIsSelected()
+                assertEquals(1, firstCalls.get())
+                play(missing)
+                compose.waitUntil(10_000) { lyrics.state.value.trackId == missing.id && lyrics.state.value.result == LyricsLookup.NotFound }
+                assertMusicModeWithoutLyrics()
+                compose.onNodeWithText("Letra no disponible").assertDoesNotExist()
+                assertEquals(2, missingCalls.get())
+
+                play(rejected)
+                compose.waitUntil(10_000) { lyrics.state.value.trackId == rejected.id && lyrics.state.value.result is LyricsLookup.Failed }
+                assertMusicModeWithoutLyrics()
+                assertEquals(1, rejectedCalls.get())
+                play(busy)
+                compose.waitUntil(10_000) { lyrics.state.value.trackId == busy.id && lyrics.state.value.result is LyricsLookup.Failed }
+                assertMusicModeWithoutLyrics()
+                assertEquals(1, busyCalls.get())
+                compose.waitUntil(10_000) { lyrics.state.value.trackId == busy.id && lyrics.state.value.result is LyricsLookup.Found }
+                compose.onNodeWithTag("music_lyrics_toggle").assertIsEnabled()
+                compose.onNodeWithTag("music_player_music_tab").assertIsSelected()
+                assertEquals(2, busyCalls.get())
                 val channelOnly = first.copy(id = "channel-only-fixture", name = "Channel fixture", artist = "", sourceChannel = "LETRAS4K")
                 runBlocking(Dispatchers.IO) { media.cacheLocalFile(channelOnly.id, wav, MediaKind.AUDIO) }
                 compose.runOnIdle { controller!!.updatePlaylist(listOf(channelOnly)); controller!!.playWithQueue(channelOnly) }
@@ -362,8 +426,8 @@ class MusicLyricsDeviceTest {
                     val french = first.copy(id = "lyrics-test-french", name = "French Song")
                     runBlocking(Dispatchers.IO) { media.cacheLocalFile(french.id, wav, MediaKind.AUDIO) }
                     compose.runOnIdle { controller!!.updatePlaylist(listOf(french)); controller!!.playWithQueue(french) }
-                    compose.onNodeWithTag("music_lyrics_toggle").performClick()
                     compose.waitUntil(15_000) { lyrics.state.value.translationSource == "fr" }
+                    compose.onNodeWithTag("music_lyrics_toggle").performClick()
                     compose.onNodeWithTag("music_lyrics_translation_toggle").assertIsDisplayed()
                 }
                 if (InstrumentationRegistry.getArguments().getString("musicRadioLive") == "1") {
@@ -391,6 +455,12 @@ class MusicLyricsDeviceTest {
                     android.util.Log.i("MusicRadioTest", "Radio en servicio con pantalla detenida: ${radio.tracks.size - 1} recomendaciones; reproducción activa")
                     scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
                 }
+                play(persistent)
+                compose.waitUntil(25_000) {
+                    lyrics.state.value.trackId == persistent.id && lyrics.state.value.result is LyricsLookup.Failed &&
+                        persistentBusyCalls.get() == 3
+                }
+                assertMusicModeWithoutLyrics()
                 compose.runOnIdle { controller!!.stop() }
             }
         } finally {

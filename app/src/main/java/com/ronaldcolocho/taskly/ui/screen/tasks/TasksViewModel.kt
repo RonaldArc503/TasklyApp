@@ -25,16 +25,12 @@ class TasksViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val _currentTab = MutableStateFlow(TaskStatus.TODO)
-    private val _uiState = MutableStateFlow<TasksUiState>(
-        TasksUiState.Success(
-            allTasks = emptyList(),
-            displayedTasks = emptyList(),
-            currentTab = TaskStatus.TODO,
-            progress = 0f,
-            isRefreshing = true
-        )
-    )
+    private val _uiState = MutableStateFlow<TasksUiState>(TasksUiState.Loading)
     val uiState: StateFlow<TasksUiState> = _uiState.asStateFlow()
+    private val _actionError = MutableStateFlow<String?>(null)
+    val actionError = _actionError.asStateFlow()
+
+    fun clearActionError() { _actionError.value = null }
 
     private var recentlyDeletedTask: Task? = null
 
@@ -50,12 +46,9 @@ class TasksViewModel @Inject constructor(
         }
 
         combine(
-            getTasksUseCase(uid, TaskStatus.TODO).onStart { emit(emptyList()) },
-            getTasksUseCase(uid, TaskStatus.DOING).onStart { emit(emptyList()) },
-            getTasksUseCase(uid, TaskStatus.DONE).onStart { emit(emptyList()) },
+            getTasksUseCase(uid),
             _currentTab
-        ) { todo, doing, done, tab ->
-            val tasks = todo + doing + done
+        ) { tasks, tab ->
             val displayed = tasks.filter { it.status == tab }
             val progress = if (tasks.isEmpty()) 0f else {
                 tasks.count { it.status == TaskStatus.DONE }.toFloat() / tasks.size
@@ -80,7 +73,9 @@ class TasksViewModel @Inject constructor(
     fun addTask(title: String, onSuccess: () -> Unit) {
         val uid = getCurrentUserIdUseCase() ?: return
         viewModelScope.launch {
-            addTaskUseCase(uid, title).onSuccess { onSuccess() }
+            addTaskUseCase(uid, title)
+                .onSuccess { onSuccess() }
+                .onFailure { _actionError.value = "No se pudo crear la tarea. Inténtalo de nuevo." }
         }
     }
 
@@ -108,26 +103,10 @@ class TasksViewModel @Inject constructor(
 
     fun moveTaskToStatus(task: Task, targetStatus: TaskStatus) {
         val uid = getCurrentUserIdUseCase() ?: return
-        
-        // Optimistic UI update
-        val currentState = _uiState.value
-        if (currentState is TasksUiState.Success) {
-            val updatedAll = currentState.allTasks.map {
-                if (it.id == task.id) it.copy(status = targetStatus, updatedAt = System.currentTimeMillis()) else it
-            }
-            val displayed = updatedAll.filter { it.status == currentState.currentTab }
-            val progress = if (updatedAll.isEmpty()) 0f else {
-                updatedAll.count { it.status == TaskStatus.DONE }.toFloat() / updatedAll.size
-            }
-            _uiState.value = currentState.copy(
-                allTasks = updatedAll,
-                displayedTasks = displayed,
-                progress = progress
-            )
-        }
-
+        // Firestore's local snapshots already provide optimistic updates and rollback.
         viewModelScope.launch {
             moveTaskUseCase(uid, task.id, targetStatus)
+                .onFailure { _actionError.value = "No se pudo mover la tarea. Inténtalo de nuevo." }
         }
     }
 
@@ -136,47 +115,19 @@ class TasksViewModel @Inject constructor(
         if (trimmed.isBlank() || trimmed == task.title) return
         val uid = getCurrentUserIdUseCase() ?: return
 
-        // Optimistic UI update
-        val currentState = _uiState.value
-        if (currentState is TasksUiState.Success) {
-            val updatedAll = currentState.allTasks.map {
-                if (it.id == task.id) it.copy(title = trimmed, updatedAt = System.currentTimeMillis()) else it
-            }
-            val displayed = updatedAll.filter { it.status == currentState.currentTab }
-            _uiState.value = currentState.copy(
-                allTasks = updatedAll,
-                displayedTasks = displayed
-            )
-        }
-
         viewModelScope.launch {
             editTaskUseCase(uid, task.id, trimmed)
+                .onFailure { _actionError.value = "No se pudo editar la tarea. Inténtalo de nuevo." }
         }
     }
 
     fun deleteTask(task: Task, onShowUndo: (() -> Unit)? = null) {
         val uid = getCurrentUserIdUseCase() ?: return
-        recentlyDeletedTask = task
-
-        // Optimistic UI update
-        val currentState = _uiState.value
-        if (currentState is TasksUiState.Success) {
-            val updatedAll = currentState.allTasks.filter { it.id != task.id }
-            val displayed = updatedAll.filter { it.status == currentState.currentTab }
-            val progress = if (updatedAll.isEmpty()) 0f else {
-                updatedAll.count { it.status == TaskStatus.DONE }.toFloat() / updatedAll.size
-            }
-            _uiState.value = currentState.copy(
-                allTasks = updatedAll,
-                displayedTasks = displayed,
-                progress = progress
-            )
-        }
-
         viewModelScope.launch {
             deleteTaskUseCase(uid, task.id).onSuccess {
+                recentlyDeletedTask = task
                 onShowUndo?.invoke()
-            }
+            }.onFailure { _actionError.value = "No se pudo eliminar la tarea. Inténtalo de nuevo." }
         }
     }
 
@@ -185,7 +136,8 @@ class TasksViewModel @Inject constructor(
         val taskToRestore = recentlyDeletedTask ?: return
         viewModelScope.launch {
             restoreTaskUseCase(uid, taskToRestore)
-            recentlyDeletedTask = null
+                .onSuccess { if (recentlyDeletedTask == taskToRestore) recentlyDeletedTask = null }
+                .onFailure { _actionError.value = "No se pudo restaurar la tarea. Inténtalo de nuevo." }
         }
     }
 
@@ -196,6 +148,7 @@ class TasksViewModel @Inject constructor(
             
         viewModelScope.launch {
             clearDoneTasksUseCase(uid, doneIds)
+                .onFailure { _actionError.value = "No se pudieron limpiar las tareas. Inténtalo de nuevo." }
         }
     }
 }

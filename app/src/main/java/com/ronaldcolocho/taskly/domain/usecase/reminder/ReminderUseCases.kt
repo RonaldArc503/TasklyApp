@@ -15,22 +15,27 @@ class GetCompletedRemindersUseCase @Inject constructor(private val repo: Reminde
 }
 
 class CreateReminderUseCase @Inject constructor(val repo: ReminderRepository) {
-    suspend operator fun invoke(uid: String, title: String, dueDate: Long, hasTime: Boolean, repeatType: ReminderRepeatType = ReminderRepeatType.NONE): Reminder {
+    suspend operator fun invoke(
+        uid: String,
+        title: String,
+        dueDate: Long,
+        hasTime: Boolean,
+        repeatType: ReminderRepeatType,
+        anchorDay: Int,
+        receipts: List<Receipt>
+    ): Reminder {
         val id = "rem-${System.currentTimeMillis().toString(36)}-${java.util.UUID.randomUUID().toString().take(6)}"
         val now = System.currentTimeMillis()
-        val anchor = if (dueDate > 0L) {
-            java.time.Instant.ofEpochMilli(dueDate).atZone(java.time.ZoneId.systemDefault()).dayOfMonth
-        } else 0
         val reminder = Reminder(
             id = id,
             title = title,
             dueDate = dueDate,
             hasTime = hasTime,
             repeatType = repeatType,
-            receipts = emptyList(),
+            receipts = receipts,
             createdAt = now,
             updatedAt = now,
-            anchorDay = anchor
+            anchorDay = anchorDay
         )
         repo.addReminder(uid, reminder)
         return reminder

@@ -47,6 +47,7 @@ fun TasksScreen(
     viewModel: TasksViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val actionError by viewModel.actionError.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
     var newTaskTitle by remember { mutableStateOf("") }
@@ -55,6 +56,13 @@ fun TasksScreen(
     var taskToEdit by remember { mutableStateOf<Task?>(null) }
     var editTaskTitleInput by remember { mutableStateOf("") }
     var taskToDelete by remember { mutableStateOf<Task?>(null) }
+
+    LaunchedEffect(actionError) {
+        actionError?.let {
+            snackbarHostState.showSnackbar(it)
+            viewModel.clearActionError()
+        }
+    }
 
     LaunchedEffect(initialTab) {
         TaskStatus.entries.firstOrNull { it.name == initialTab }?.let(viewModel::setTab)

@@ -11,6 +11,7 @@ interface IMusicRepository {
     suspend fun recordPlayback(track: MusicTrack)
     fun observePlaylists(userId: String): Flow<List<MusicPlaylist>>
     fun observePlaylistTracks(userId: String, playlistId: String): Flow<List<MusicTrack>>
+    fun observePlaylistContainsTrack(userId: String, playlistId: String, trackId: String): Flow<Boolean>
     suspend fun downloadedAudioTracks(): List<MusicTrack>
     suspend fun createPlaylist(userId: String, name: String): Result<String>
     suspend fun renamePlaylist(userId: String, playlistId: String, name: String): Result<Unit>

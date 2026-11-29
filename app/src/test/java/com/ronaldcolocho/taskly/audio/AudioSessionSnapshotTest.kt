@@ -77,6 +77,14 @@ class AudioSessionSnapshotTest {
         assertEquals(0L, edit.positionMs)
     }
 
+    @Test fun mixingOnlyReordersTheUpcomingSongs() {
+        val d = c.copy(id = "d")
+        val queue = listOf(a, b, c, d)
+        assertEquals(listOf(a, b, d, c), shuffleUpcomingTracks(queue, b.id))
+        assertEquals(queue, shuffleUpcomingTracks(queue, c.id))
+        assertEquals(queue, shuffleUpcomingTracks(queue, d.id))
+    }
+
     @Test fun removingLastSongAndEmptyQueueAreSafe() {
         assertEquals(b, planAudioQueueEdit(listOf(a, b, c), c.id, 12_000, listOf(a, b)).let { it.tracks[it.currentIndex] })
         assertEquals(-1, planAudioQueueEdit(listOf(a), a.id, 10, emptyList()).currentIndex)

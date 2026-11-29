@@ -80,19 +80,44 @@ service cloud.firestore {
     function validConversationUpdate() {
       let previous = resource.data;
       let next = request.resource.data;
-      let group = previous.get('kind', 'dm') == 'group';
+      let group = previous.get('kind', 'dm') == 'group' || previous.get('isGroup', false) == true;
       return next.get('createdAt', 0) == previous.get('createdAt', 0) &&
         next.get('kind', 'dm') == previous.get('kind', 'dm') &&
         next.get('directKey', '') == previous.get('directKey', '') &&
         next.participantIds is list &&
-        (group || (next.participantIds == previous.participantIds &&
+        ((group && validGroupChange(previous, next)) || (!group && next.participantIds == previous.participantIds &&
           next.get('members', {}).diff(previous.get('members', {}))
             .affectedKeys().hasOnly([request.auth.uid]))) &&
+        (group || next.get('photoURL', '') == previous.get('photoURL', '')) &&
         validSharedHistoryCutoff(previous, next) &&
         next.diff(previous).affectedKeys().hasOnly([
           'unread', 'lastMessage', 'lastMessageAt', 'pinnedMessages',
-          'name', 'members', 'participantIds', 'sharedDeletedThrough'
+          'name', 'photoURL', 'members', 'participantIds', 'sharedDeletedThrough'
         ]);
+    }
+
+    function validGroupChange(previous, next) {
+      let uid = request.auth.uid;
+      let changed = next.diff(previous).affectedKeys();
+      let participants = next.participantIds;
+      let admin = previous.participantIds[0] == uid;
+      return (!changed.hasAny(['participantIds', 'members', 'name', 'photoURL'])) ||
+        (changed.hasOnly(['members']) &&
+          next.get('members', {}).diff(previous.get('members', {})).affectedKeys().hasOnly([uid])) ||
+        (changed.hasOnly(['participantIds', 'members', 'unread']) &&
+          participants == previous.participantIds.removeAll([uid]) &&
+          !next.get('members', {}).keys().hasAny([uid]) &&
+          next.get('members', {}).diff(previous.get('members', {})).affectedKeys().hasOnly([uid]) &&
+          next.get('unread', {}).diff(previous.get('unread', {})).affectedKeys().hasOnly([uid])) ||
+        (admin && changed.hasOnly(['participantIds', 'members', 'unread', 'name', 'photoURL']) &&
+          participants.size() == participants.toSet().size() &&
+          participants.hasAll(next.get('members', {}).keys()) &&
+          (!changed.hasAny(['name']) || (next.name is string && next.name.size() > 0 && next.name.size() <= 512)) &&
+          (!changed.hasAny(['photoURL']) || (next.photoURL is string && next.photoURL.size() <= 2048)) &&
+          ((participants.size() == 0 && next.get('unread', {}).size() == 0) ||
+            (participants[0] == uid &&
+              next.get('unread', {}).diff(previous.get('unread', {})).affectedKeys()
+                .hasOnly(previous.participantIds.toSet().union(participants.toSet())))));
     }
 
     function validSharedHistoryCutoff(previous, next) {
@@ -156,8 +181,8 @@ service cloud.firestore {
     }
     match /users/{uid}/{collectionId}/{document=**} {
       allow read, delete: if own(uid);
-      allow create, update: if own(uid) &&
-        (!(collectionId in ['saved', 'playlists', 'musicFavorites', 'reminders']) ||
+      allow create, update: if own(uid) && collectionId != 'playlists' &&
+        (!(collectionId in ['saved', 'musicFavorites', 'reminders']) ||
           mediaReferenceWritesOpen());
     }
 
@@ -180,8 +205,14 @@ service cloud.firestore {
 
     match /users/{uid}/playlists/{playlistId} {
       allow get: if sharedPlaylist(uid, playlistId);
+      allow create, update: if own(uid) && mediaReferenceWritesOpen();
       match /tracks/{trackId} {
         allow read: if sharedPlaylist(uid, playlistId);
+        allow create: if own(uid) && mediaReferenceWritesOpen() &&
+          request.resource.data.mediaId is string && request.resource.data.mediaId.size() > 0 &&
+          trackId == hashing.sha256(request.resource.data.mediaId).toHexString().lower();
+        allow update: if own(uid) && mediaReferenceWritesOpen() &&
+          request.resource.data.get('mediaId', '') == resource.data.get('mediaId', '');
       }
     }
 
@@ -217,6 +248,36 @@ service cloud.firestore {
       allow delete: if own(uid);
     }
 
+    function validUsername(username) {
+      return username is string && username.matches('[a-z0-9][a-z0-9_]{2,23}');
+    }
+
+    function validProfileUsername(uid) {
+      let username = request.resource.data.username;
+      return request.resource.data.keys().hasOnly(['username']) &&
+        validUsername(username) &&
+        existsAfter(/databases/$(database)/documents/profiles/$(uid)) &&
+        getAfter(/databases/$(database)/documents/usernameIndex/$(username)).data.uid == uid;
+    }
+
+    match /profileUsernames/{uid} {
+      allow get: if own(uid);
+      allow create: if own(uid) && validProfileUsername(uid);
+      allow update: if own(uid) && validProfileUsername(uid) &&
+        (request.resource.data.username == resource.data.username ||
+          !existsAfter(/databases/$(database)/documents/usernameIndex/$(resource.data.username)));
+    }
+
+    match /usernameIndex/{username} {
+      allow get: if signedIn();
+      allow create: if signedIn() && validUsername(username) &&
+        request.resource.data.keys().hasOnly(['uid']) &&
+        request.resource.data.uid == request.auth.uid &&
+        getAfter(/databases/$(database)/documents/profileUsernames/$(request.auth.uid)).data.username == username;
+      allow delete: if signedIn() && resource.data.uid == request.auth.uid &&
+        getAfter(/databases/$(database)/documents/profileUsernames/$(request.auth.uid)).data.username != username;
+    }
+
     // Evita que otro usuario secuestre el número de teléfono de alguien.
     match /phoneIndex/{phone} {
       allow read: if signedIn();
@@ -243,7 +304,8 @@ service cloud.firestore {
 
       allow update: if participant(conversationId) &&
         validConversationUpdate() &&
-        (request.resource.data.get('members', {}) == resource.data.get('members', {}) ||
+        ((request.resource.data.get('members', {}) == resource.data.get('members', {}) &&
+          request.resource.data.get('photoURL', '') == resource.data.get('photoURL', '')) ||
           mediaReferenceWritesOpen());
 
       allow delete: if false;

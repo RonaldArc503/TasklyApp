@@ -1,11 +1,14 @@
 package com.ronaldcolocho.taskly.ui.screen.chat
 
+import android.util.LruCache
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.ronaldcolocho.taskly.domain.model.ChatConversation
+import com.ronaldcolocho.taskly.domain.model.ChatMessage
+import com.ronaldcolocho.taskly.domain.model.MessageStatus
 import com.ronaldcolocho.taskly.domain.model.Presence
-import com.ronaldcolocho.taskly.domain.model.UserProfile
-import com.ronaldcolocho.taskly.domain.usecase.chat.FindOrCreateDirectConversationUseCase
+import com.ronaldcolocho.taskly.domain.repository.IChatRepository
+import com.ronaldcolocho.taskly.domain.repository.IProfileRepository
 import com.ronaldcolocho.taskly.domain.usecase.chat.EnsureConversationSearchIndexesUseCase
 import com.ronaldcolocho.taskly.domain.usecase.chat.GetArchivedConversationsUseCase
 import com.ronaldcolocho.taskly.domain.usecase.chat.GetOlderConversationsUseCase
@@ -18,8 +21,6 @@ import com.ronaldcolocho.taskly.domain.usecase.chat.SetConversationPinnedUseCase
 import com.ronaldcolocho.taskly.domain.usecase.chat.SubscribeConversationStatesUseCase
 import com.ronaldcolocho.taskly.domain.usecase.chat.SubscribePresencesUseCase
 import com.ronaldcolocho.taskly.domain.usecase.profile.GetCurrentUserIdUseCase
-import com.ronaldcolocho.taskly.domain.usecase.profile.GetProfileUseCase
-import com.ronaldcolocho.taskly.domain.usecase.profile.SearchProfilesUseCase
 import com.ronaldcolocho.taskly.domain.util.ChatSearchNormalizer
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
@@ -39,21 +40,14 @@ sealed interface ChatListUiState {
         val presenceByUserId: Map<String, Presence> = emptyMap(),
         val searchQuery: String = "",
         val isSearching: Boolean = false,
-        val showingArchived: Boolean = false,
-        val archivedCount: Int = 0
+        val showingArchived: Boolean = false
     ) : ChatListUiState
     object Empty : ChatListUiState
     object OfflineEmpty : ChatListUiState
     data class Error(val message: String) : ChatListUiState
 }
 
-data class NewConversationUiState(
-    val query: String = "",
-    val results: List<UserProfile> = emptyList(),
-    val isSearching: Boolean = false,
-    val isOpening: Boolean = false,
-    val error: String? = null
-)
+internal data class ChatRowDetails(val message: ChatMessage, val delivery: MessageStatus? = null)
 
 @HiltViewModel
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -61,9 +55,6 @@ class ChatListViewModel @Inject constructor(
     private val getCurrentUserIdUseCase: GetCurrentUserIdUseCase,
     private val getRecentConversationsUseCase: GetRecentConversationsUseCase,
     private val getOlderConversationsUseCase: GetOlderConversationsUseCase,
-    private val getProfileUseCase: GetProfileUseCase,
-    private val searchProfilesUseCase: SearchProfilesUseCase,
-    private val findOrCreateDirectConversationUseCase: FindOrCreateDirectConversationUseCase,
     private val subscribePresencesUseCase: SubscribePresencesUseCase,
     private val subscribeConversationStatesUseCase: SubscribeConversationStatesUseCase,
     private val getPinnedConversationsUseCase: GetPinnedConversationsUseCase,
@@ -72,7 +63,9 @@ class ChatListViewModel @Inject constructor(
     private val ensureConversationSearchIndexesUseCase: EnsureConversationSearchIndexesUseCase,
     private val setConversationPinnedUseCase: SetConversationPinnedUseCase,
     private val setConversationArchivedUseCase: SetConversationArchivedUseCase,
-    observeNetworkUseCase: ObserveNetworkUseCase
+    observeNetworkUseCase: ObserveNetworkUseCase,
+    private val chatRepository: IChatRepository,
+    private val profileRepository: IProfileRepository
 ) : ViewModel() {
 
     val currentUserId: String = getCurrentUserIdUseCase() ?: ""
@@ -92,25 +85,18 @@ class ChatListViewModel @Inject constructor(
     private val remoteSearchResults = MutableStateFlow<List<ChatConversation>>(emptyList())
     private val isSearchingConversations = MutableStateFlow(false)
     private val showingArchived = MutableStateFlow(false)
+    val isShowingArchived = showingArchived.asStateFlow()
+    val archivedCount = if (currentUserId.isBlank()) flowOf(0).stateIn(viewModelScope, SharingStarted.Eagerly, 0)
+        else chatRepository.observeArchivedCount(currentUserId).catch { }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
     private val visiblePresenceUserIds = MutableStateFlow<Set<String>>(emptySet())
     private val presenceByUserId = MutableStateFlow<Map<String, Presence>>(emptyMap())
-    private val currentProfile = MutableStateFlow<UserProfile?>(null)
-    private val _newConversation = MutableStateFlow(NewConversationUiState())
-    val newConversation: StateFlow<NewConversationUiState> = _newConversation.asStateFlow()
-    private val _openConversation = MutableStateFlow<String?>(null)
-    val openConversation: StateFlow<String?> = _openConversation.asStateFlow()
-    private var profileSearchJob: Job? = null
     private var conversationSearchJob: Job? = null
+    private val previewCache = LruCache<Triple<String, Long, String>, ChatMessage>(128)
     private val indexedConversationIds = mutableSetOf<String>()
 
     init {
         val uid = getCurrentUserIdUseCase()
         if (uid != null) {
-            getProfileUseCase(uid)
-                .onEach { currentProfile.value = it }
-                .catch { }
-                .launchIn(viewModelScope)
-
             visiblePresenceUserIds
                 .flatMapLatest(subscribePresencesUseCase::invoke)
                 .catch { emit(emptyMap()) }
@@ -197,6 +183,7 @@ class ChatListViewModel @Inject constructor(
                 val (offline, loadingMore, canLoadMore) = operations
                 val source = if (presentation.showingArchived) {
                     presentation.archivedItems.map(::currentChat)
+                        .filter { states[it.id]?.archived ?: it.isArchived }
                 } else {
                     (pinned + loaded).associateBy(ChatConversation::id).values.filterNot(ChatConversation::isArchived)
                 }.filterNot(ChatConversation::isDeletedForMe)
@@ -223,13 +210,11 @@ class ChatListViewModel @Inject constructor(
                         presenceByUserId.value,
                         presentation.query,
                         presentation.searching,
-                        presentation.showingArchived,
-                        archivedConversations.value.size
+                        presentation.showingArchived
                     )
                     presentation.query.isNotBlank() || presentation.showingArchived -> ChatListUiState.Success(
                         emptyList(), offline, loadingMore, canLoadMore, presenceByUserId.value,
-                        presentation.query, presentation.searching, presentation.showingArchived,
-                        archivedConversations.value.size
+                        presentation.query, presentation.searching, presentation.showingArchived
                     )
                     offline -> ChatListUiState.OfflineEmpty
                     else -> ChatListUiState.Empty
@@ -275,11 +260,68 @@ class ChatListViewModel @Inject constructor(
     }
 
     fun showArchived(show: Boolean) {
+        if (showingArchived.value == show) return
         showingArchived.value = show
         listSearchQuery.value = ""
         remoteSearchResults.value = emptyList()
-        if (show && archivedConversations.value.isEmpty()) loadMoreArchived(reset = true)
+        if (show) {
+            archivedConversations.value = emptyList()
+            archivedHasMore.value = true
+            loadMoreArchived()
+        }
     }
+
+    private val _savedChat = MutableStateFlow<String?>(null)
+    val savedChat = _savedChat.asStateFlow()
+    private val _actionError = MutableStateFlow<String?>(null)
+    val actionError = _actionError.asStateFlow()
+    private var openingSaved = false
+
+    fun openSavedChat() {
+        if (openingSaved || currentUserId.isBlank()) return
+        openingSaved = true
+        viewModelScope.launch {
+            try {
+                val profile = kotlinx.coroutines.withTimeoutOrNull(5_000) {
+                    profileRepository.getProfile(currentUserId).first { it != null }
+                } ?: error("El perfil no está disponible")
+                _savedChat.value = chatRepository.getOrCreateSavedMessagesConversation(profile).getOrThrow()
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                _actionError.value = "No se pudo abrir Mensajes guardados."
+            } finally {
+                openingSaved = false
+            }
+        }
+    }
+
+    fun consumeSavedChat() { _savedChat.value = null }
+    fun clearActionError() { _actionError.value = null }
+
+    internal fun observeRowDetails(chat: ChatConversation): Flow<ChatRowDetails> = flow {
+        if (chat.lastMessageAt <= (chat.historyCutoff ?: 0L) || chat.lastMessage.isBlank()) return@flow
+        val key = Triple(chat.id, chat.lastMessageAt, chat.lastMessage)
+        val message = previewCache.get(key)
+            ?: chatRepository.getLastMessageForPreview(chat.id, currentUserId, chat.lastMessageAt)?.also {
+                if (it.attachments.isEmpty() && !chat.lastMessage.startsWith("📎 ")) previewCache.put(key, it)
+            } ?: return@flow
+        val peer = chat.participantIds.firstOrNull { it != currentUserId }
+        if (chat.isGroup || peer == null || message.senderId != currentUserId) {
+            emit(ChatRowDetails(message))
+        } else {
+            emit(ChatRowDetails(message, MessageStatus.SENT))
+            emitAll(chatRepository.subscribeConversationReceipts(chat.id).map { receipts ->
+                val receipt = receipts[peer]
+                val delivery = when {
+                    receipt != null && receipt.lastReadAt >= message.createdAt -> MessageStatus.READ
+                    receipt != null && receipt.lastDeliveredAt >= message.createdAt -> MessageStatus.DELIVERED
+                    else -> MessageStatus.SENT
+                }
+                ChatRowDetails(message, delivery)
+            }.distinctUntilChanged())
+        }
+    }.catch { }
 
     fun togglePinned(conversation: ChatConversation) {
         viewModelScope.launch {
@@ -296,12 +338,12 @@ class ChatListViewModel @Inject constructor(
         }
     }
 
-    fun loadMoreArchived(reset: Boolean = false) {
-        if (isLoadingMore.value || (!reset && !archivedHasMore.value)) return
+    private fun loadMoreArchived() {
+        if (isLoadingMore.value || !archivedHasMore.value) return
         viewModelScope.launch {
             isLoadingMore.value = true
             try {
-                val current = if (reset) emptyList() else archivedConversations.value
+                val current = archivedConversations.value
                 val page = getArchivedConversationsUseCase(
                     currentUserId,
                     current.lastOrNull()?.archivedAt,
@@ -325,66 +367,6 @@ class ChatListViewModel @Inject constructor(
         visiblePresenceUserIds.value = userIds.filterTo(linkedSetOf()) {
             it.isNotBlank() && it != currentUserId
         }
-    }
-
-    fun onNewConversationQueryChange(query: String) {
-        _newConversation.value = _newConversation.value.copy(query = query, error = null)
-        profileSearchJob?.cancel()
-        val trimmed = query.trim()
-        if (trimmed.length < 2) {
-            _newConversation.value = NewConversationUiState(query = query)
-            return
-        }
-        profileSearchJob = viewModelScope.launch {
-            delay(SEARCH_DEBOUNCE_MS)
-            _newConversation.value = _newConversation.value.copy(isSearching = true)
-            searchProfilesUseCase(trimmed)
-                .onSuccess { profiles ->
-                    _newConversation.value = _newConversation.value.copy(
-                        results = profiles.filterNot { it.uid == currentUserId },
-                        isSearching = false,
-                        error = null
-                    )
-                }
-                .onFailure { error ->
-                    _newConversation.value = _newConversation.value.copy(
-                        results = emptyList(),
-                        isSearching = false,
-                        error = error.message ?: "No se pudo buscar usuarios."
-                    )
-                }
-        }
-    }
-
-    fun openDirectConversation(profile: UserProfile) {
-        val me = currentProfile.value ?: run {
-            _newConversation.value = _newConversation.value.copy(error = "Tu perfil aun no esta disponible.")
-            return
-        }
-        if (_newConversation.value.isOpening) return
-        viewModelScope.launch {
-            _newConversation.value = _newConversation.value.copy(isOpening = true, error = null)
-            findOrCreateDirectConversationUseCase(me, profile)
-                .onSuccess { conversationId ->
-                    _newConversation.value = NewConversationUiState()
-                    _openConversation.value = conversationId
-                }
-                .onFailure { error ->
-                    _newConversation.value = _newConversation.value.copy(
-                        isOpening = false,
-                        error = error.message ?: "No se pudo abrir la conversacion."
-                    )
-                }
-        }
-    }
-
-    fun clearNewConversation() {
-        profileSearchJob?.cancel()
-        _newConversation.value = NewConversationUiState()
-    }
-
-    fun consumeOpenConversation(conversationId: String) {
-        if (_openConversation.value == conversationId) _openConversation.value = null
     }
 
     fun loadMore() {

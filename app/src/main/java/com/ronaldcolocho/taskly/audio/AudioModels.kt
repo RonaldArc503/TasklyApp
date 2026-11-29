@@ -46,6 +46,7 @@ data class AudioPlayerState(
     val repeatMode: AudioRepeatMode = AudioRepeatMode.OFF,
     val shuffleModeEnabled: Boolean = false,
     val sleepTimerEndAt: Long? = null,
+    val sleepTimerDurationMs: Long? = null,
     val currentTimeMs: Long = 0,
     val durationMs: Long = 0,
     val error: String? = null,

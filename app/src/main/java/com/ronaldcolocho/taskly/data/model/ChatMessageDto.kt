@@ -26,7 +26,8 @@ data class ChatConversationDto(
     val kind: String = "dm",
     val name: String? = null,
     val pinnedMessages: List<PinnedMessageDto>? = null,
-    val sharedDeletedThrough: Long? = null
+    val sharedDeletedThrough: Long? = null,
+    val photoURL: String = ""
 )
 
 data class ChatAttachmentDto(

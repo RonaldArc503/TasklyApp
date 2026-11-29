@@ -52,17 +52,25 @@ import com.ronaldcolocho.taskly.ui.screen.auth.AuthScreen
 import com.ronaldcolocho.taskly.ui.screen.auth.AuthViewModel
 import com.ronaldcolocho.taskly.ui.screen.chat.AudioPlayerBar
 import com.ronaldcolocho.taskly.ui.screen.chat.ChatListScreen
+import com.ronaldcolocho.taskly.ui.screen.chat.NewChatScreen
 import com.ronaldcolocho.taskly.ui.screen.chat.ChatScreen
 import com.ronaldcolocho.taskly.ui.screen.chat.rememberAudioPlayerController
 import com.ronaldcolocho.taskly.ui.screen.chat.rememberMediaDownloadManager
 import com.ronaldcolocho.taskly.ui.screen.home.HomeScreen
 import com.ronaldcolocho.taskly.ui.screen.home.NetworkViewModel
 import com.ronaldcolocho.taskly.ui.screen.home.PresenceViewModel
+import com.ronaldcolocho.taskly.ui.screen.profile.AdjustProfilePhotoScreen
+import com.ronaldcolocho.taskly.ui.screen.profile.EditProfileScreen
 import com.ronaldcolocho.taskly.ui.screen.profile.ProfileScreen
+import com.ronaldcolocho.taskly.ui.screen.profile.ProfileViewModel
+import com.ronaldcolocho.taskly.ui.screen.reminders.ReminderEditorScreen
+import com.ronaldcolocho.taskly.ui.screen.reminders.RemindersScreen
+import com.ronaldcolocho.taskly.ui.screen.reminders.RemindersViewModel
 import com.ronaldcolocho.taskly.ui.screen.tasks.TasksScreen
 import com.ronaldcolocho.taskly.ui.state.AuthState
 import com.ronaldcolocho.taskly.ui.theme.ChatColorScheme
 import com.ronaldcolocho.taskly.ui.theme.ChatTypography
+import com.ronaldcolocho.taskly.ui.theme.ProfileDarkColors
 import com.ronaldcolocho.taskly.ui.screen.music.MusicNavigationChrome
 import com.ronaldcolocho.taskly.ui.screen.music.MusicSection
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -88,12 +96,24 @@ sealed class Route(val route: String, val navigationRoute: String = route) {
             "chat_thread/${android.net.Uri.encode(convId)}/${android.net.Uri.encode(threadRootId)}"
     }
     object GlobalChatSearch : Route("chat_search")
+    object NewChat : Route("chat_new?groupId={groupId}") {
+        fun createRoute(groupId: String? = null) =
+            "chat_new" + groupId?.let { "?groupId=${android.net.Uri.encode(it)}" }.orEmpty()
+    }
     object ChatInfo : Route("chat_info/{convId}?media={media}") {
         fun createRoute(convId: String, media: Boolean = false) = "chat_info/${android.net.Uri.encode(convId)}?media=$media"
     }
     object Reminders : Route("reminders")
+    object ReminderEditor : Route("reminders/editor?reminderId={reminderId}") {
+        fun createRoute(id: String? = null) =
+            "reminders/editor" + id?.let { "?reminderId=${android.net.Uri.encode(it)}" }.orEmpty()
+    }
     object Saved : Route("saved")
     object Profile : Route("profile")
+    object EditProfile : Route("profile/edit")
+    object AdjustProfilePhoto : Route("profile/photo/{uri}") {
+        fun createRoute(uri: android.net.Uri) = "profile/photo/${android.net.Uri.encode(uri.toString())}"
+    }
     object Settings : Route("settings")
     object Converter : Route("converter")
     object ClipboardShelf : Route("clipboard_shelf")
@@ -234,7 +254,18 @@ private fun MainScaffold(
     }
 
     val isChatRoute = currentDestination?.route?.startsWith("chat") == true
-    val activeColorScheme = if (isChatRoute) ChatColorScheme else MaterialTheme.colorScheme
+    val isProfile = currentDestination?.route == Route.Profile.route
+    val isReminders = currentDestination?.route == Route.Reminders.route
+    val usesProfileColors = currentDestination?.route in listOf(
+        Route.Profile.route, Route.EditProfile.route, Route.AdjustProfilePhoto.route, Route.Settings.route,
+        Route.Reminders.route, Route.ReminderEditor.route
+    )
+    val baseColors = MaterialTheme.colorScheme
+    val activeColorScheme = when {
+        isChatRoute -> ChatColorScheme
+        usesProfileColors && baseColors.background.luminance() < 0.5f -> ProfileDarkColors
+        else -> baseColors
+    }
     val view = LocalView.current
     SideEffect {
         val window = (view.context as? Activity)?.window ?: return@SideEffect
@@ -247,8 +278,9 @@ private fun MainScaffold(
         }
     }
     val isChatList = currentDestination?.route == Route.ChatList.route
+    val isNewChat = currentDestination?.route == Route.NewChat.route
     val useChatTypography = isChatList || currentDestination?.route == Route.GlobalChatSearch.route ||
-        currentDestination?.route == Route.ChatDetail.route || currentDestination?.route == Route.ChatThread.route
+        currentDestination?.route == Route.ChatDetail.route || currentDestination?.route == Route.ChatThread.route || isNewChat
     MaterialTheme(
         colorScheme = activeColorScheme,
         typography = if (useChatTypography) ChatTypography else MaterialTheme.typography
@@ -260,10 +292,15 @@ private fun MainScaffold(
                     controller = audioController,
                     selected = if (currentDestination?.route == Route.MusicPlaylist.route) MusicSection.PLAYLISTS else musicSection,
                     onSelect = selectMusicSection,
-                    onOpenPlayer = { navController.navigate(Route.MusicPlayer.createRoute("Música")) }
+                    onOpenPlayer = { navController.navigate(Route.MusicPlayer.createRoute("Música")) },
+                    playlistDetail = currentDestination?.route == Route.MusicPlaylist.route
                 )
             } else if (isChatList) {
-                ChatDirectoryBottomBar(navigateToTopLevel)
+                OutlinedMainBottomBar(Route.ChatList, navigateToTopLevel)
+            } else if (isProfile) {
+                OutlinedMainBottomBar(Route.Profile, navigateToTopLevel)
+            } else if (isReminders) {
+                OutlinedMainBottomBar(Route.Reminders, navigateToTopLevel)
             } else if (isBottomBarVisible) {
                 NavigationBar {
                     val items = listOf(
@@ -296,7 +333,7 @@ private fun MainScaffold(
             if (!isOnline) {
                 OfflineBanner()
             }
-            if (isChatScreen) {
+            if (isChatScreen && !isNewChat) {
                 AudioPlayerBar(
                     controller = audioController,
                     onOpenPlayer = {
@@ -330,7 +367,22 @@ private fun MainScaffold(
                 composable(Route.ChatList.route) {
                     ChatListScreen(
                         onNavigateToChat = { convId -> navController.navigate(Route.ChatDetail.createRoute(convId)) },
-                        onNavigateToGlobalSearch = { navController.navigate(Route.GlobalChatSearch.route) }
+                        onNavigateToGlobalSearch = { navController.navigate(Route.GlobalChatSearch.route) },
+                        onNewChat = { navController.navigate(Route.NewChat.createRoute()) }
+                    )
+                }
+                composable(Route.NewChat.route,
+                    arguments = listOf(navArgument("groupId") { type = NavType.StringType; nullable = true; defaultValue = null })
+                ) { entry ->
+                    NewChatScreen(
+                        groupId = entry.arguments?.getString("groupId"),
+                        onBack = { navController.popBackStack() },
+                        onOpenChat = { conversationId ->
+                            navController.navigate(Route.ChatDetail.createRoute(conversationId)) {
+                                popUpTo(entry.destination.id) { inclusive = true }
+                                launchSingleTop = true
+                            }
+                        }
                     )
                 }
                 composable(Route.GlobalChatSearch.route) {
@@ -417,6 +469,13 @@ private fun MainScaffold(
                     com.ronaldcolocho.taskly.ui.screen.chatinfo.ChatInfoScreen(
                         openMedia = it.arguments?.getBoolean("media") == true,
                         onNavigateBack = { navController.popBackStack() },
+                        onAddMembers = { conversationId -> navController.navigate(Route.NewChat.createRoute(conversationId)) },
+                        onOpenGroupFiles = { conversationId -> navController.navigate(Route.ChatInfo.createRoute(conversationId, media = true)) },
+                        onGroupClosed = {
+                            if (!navController.popBackStack(Route.ChatList.route, inclusive = false)) {
+                                navigateToTopLevel(Route.ChatList)
+                            }
+                        },
                         onChatAction = { action ->
                             navController.previousBackStackEntry?.savedStateHandle?.set("chatProfileAction", action)
                             navController.popBackStack()
@@ -429,10 +488,25 @@ private fun MainScaffold(
                     route = Route.Reminders.route,
                     arguments = listOf(androidx.navigation.navArgument("reminderId") { nullable = true; defaultValue = null }),
                     deepLinks = listOf(androidx.navigation.navDeepLink { uriPattern = "taskly://reminders?reminderId={reminderId}" })
-                ) { entry -> com.ronaldcolocho.taskly.ui.screen.reminders.RemindersScreen(
-                    onNavigateBack = { navController.popBackStack() },
-                    highlightReminderId = entry.arguments?.getString("reminderId")
-                ) }
+                ) { entry ->
+                    RemindersScreen(
+                        onNewReminder = { navController.navigate(Route.ReminderEditor.createRoute()) },
+                        onEditReminder = { navController.navigate(Route.ReminderEditor.createRoute(it)) },
+                        highlightReminderId = entry.arguments?.getString("reminderId")
+                    )
+                }
+                composable(
+                    route = Route.ReminderEditor.route,
+                    arguments = listOf(navArgument("reminderId") { type = NavType.StringType; nullable = true; defaultValue = null })
+                ) { entry ->
+                    val listEntry = remember(entry) { navController.getBackStackEntry(Route.Reminders.route) }
+                    val remindersViewModel: RemindersViewModel = hiltViewModel(listEntry)
+                    ReminderEditorScreen(
+                        reminderId = entry.arguments?.getString("reminderId"),
+                        viewModel = remindersViewModel,
+                        onBack = { navController.popBackStack() }
+                    )
+                }
                 composable(Route.Saved.route) {
                     com.ronaldcolocho.taskly.ui.screen.saved.SavedScreen(
                         onNavigateBack = { navController.popBackStack() },
@@ -453,11 +527,33 @@ private fun MainScaffold(
                 composable(Route.Profile.route) {
                     ProfileScreen(
                         onLogout = { },
+                        onEdit = { navController.navigate(Route.EditProfile.route) },
                         onNavigateToSaved = { navController.navigate(Route.Saved.route) },
                         onNavigateToConverter = { navController.navigate(Route.Converter.route) },
                         onNavigateToSettings = { navController.navigate(Route.Settings.route) },
                         onNavigateToMusic = { navController.navigate(Route.Music.route) },
                         onNavigateToClipboard = { navController.navigate(Route.ClipboardShelf.route) }
+                    )
+                }
+                composable(Route.EditProfile.route) { entry ->
+                    val profileEntry = remember(entry) { navController.getBackStackEntry(Route.Profile.route) }
+                    val profileViewModel: ProfileViewModel = hiltViewModel(profileEntry)
+                    EditProfileScreen(
+                        viewModel = profileViewModel,
+                        onBack = { navController.popBackStack() },
+                        onAdjustPhoto = { navController.navigate(Route.AdjustProfilePhoto.createRoute(it)) }
+                    )
+                }
+                composable(
+                    route = Route.AdjustProfilePhoto.route,
+                    arguments = listOf(navArgument("uri") { type = NavType.StringType })
+                ) { entry ->
+                    val profileEntry = remember(entry) { navController.getBackStackEntry(Route.Profile.route) }
+                    val profileViewModel: ProfileViewModel = hiltViewModel(profileEntry)
+                    AdjustProfilePhotoScreen(
+                        initialPhoto = android.net.Uri.parse(entry.arguments?.getString("uri").orEmpty()),
+                        viewModel = profileViewModel,
+                        onBack = { navController.popBackStack() }
                     )
                 }
                 composable(Route.ClipboardShelf.route) {

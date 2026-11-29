@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Link
@@ -53,12 +52,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.TextUnit
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ronaldcolocho.taskly.audio.AudioPlayerController
 import com.ronaldcolocho.taskly.domain.model.AttachmentKind
 import com.ronaldcolocho.taskly.domain.model.ChatAttachment
 import com.ronaldcolocho.taskly.domain.model.ChatMessage
-import com.ronaldcolocho.taskly.domain.model.ForwardedFrom
 import com.ronaldcolocho.taskly.domain.model.MemberSnapshot
 import com.ronaldcolocho.taskly.domain.model.MessageStatus
 import com.ronaldcolocho.taskly.domain.model.MediaDownloadState
@@ -401,8 +400,7 @@ private fun ContentBubble(
     val isAudioOnly = message.attachments.isNotEmpty() &&
             message.attachments.all { it.kind == AttachmentKind.AUDIO } &&
             message.text.isBlank() &&
-            message.replyTo == null &&
-            message.forwardedFrom == null
+            message.replyTo == null
     val images = message.attachments.takeIf { it.isNotEmpty() && it.all { item -> item.kind == AttachmentKind.IMAGE } }
     val singleVideo = message.attachments.singleOrNull()?.takeIf { it.kind == AttachmentKind.VIDEO }
     val isVisual = images != null || singleVideo != null
@@ -434,14 +432,6 @@ private fun ContentBubble(
             Spacer(modifier = Modifier.height(4.dp))
         }
 
-        message.forwardedFrom?.let { forwarded ->
-            ForwardBanner(
-                forwarded = forwarded,
-                currentUserId = currentUserId,
-                isMe = isMe
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-        }
 
         val timeInAudioCard = showTime && isAudioOnly && message.attachments.size == 1
         val audioTime: (@Composable () -> Unit)? = if (timeInAudioCard) {
@@ -451,8 +441,8 @@ private fun ContentBubble(
         } else null
         val mediaTime: (@Composable () -> Unit)? = if (timeOverMedia) {
             {
-                MediaPill {
-                    MessageTimeRow(message, isMe, isPinned, Color.White)
+                MediaPill(compact = true) {
+                    MessageTimeRow(message, isMe, isPinned, Color.White, compact = true)
                 }
             }
         } else null
@@ -537,29 +527,6 @@ private fun ReplyQuote(
     }
 }
 
-@Composable
-private fun ForwardBanner(
-    forwarded: ForwardedFrom,
-    currentUserId: String,
-    isMe: Boolean
-) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Icon(
-            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-            contentDescription = null,
-            modifier = Modifier.size(12.dp),
-            tint = if (isMe) Indigo200 else Indigo600
-        )
-        Spacer(modifier = Modifier.width(4.dp))
-        Text(
-            text = if (forwarded.uid == currentUserId) "Reenviado de ti"
-            else "Reenviado de ${forwarded.name}",
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = if (isMe) Indigo200 else Indigo600
-        )
-    }
-}
 
 @Composable
 private fun MessageTimeRow(
@@ -567,8 +534,11 @@ private fun MessageTimeRow(
     isMe: Boolean,
     isPinned: Boolean,
     subColor: Color,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    compact: Boolean = false
 ) {
+    val fontSize = if (compact) 10.sp else 12.sp
+    val lineHeight = if (compact) 12.sp else TextUnit.Unspecified
     Row(
         modifier = modifier,
         horizontalArrangement = Arrangement.End,
@@ -586,7 +556,8 @@ private fun MessageTimeRow(
         if (message.edited) {
             Text(
                 text = "editado",
-                fontSize = 12.sp,
+                fontSize = fontSize,
+                lineHeight = lineHeight,
                 fontStyle = FontStyle.Italic,
                 color = subColor,
                 modifier = Modifier.padding(end = 4.dp)
@@ -594,7 +565,8 @@ private fun MessageTimeRow(
         }
         Text(
             text = formatTime(message.createdAt),
-            fontSize = 12.sp,
+            fontSize = fontSize,
+            lineHeight = lineHeight,
             color = subColor
         )
         if (isMe) {
@@ -697,8 +669,11 @@ private fun AlbumTile(
 }
 
 @Composable
-private fun MediaPill(content: @Composable () -> Unit) {
-    Box(Modifier.background(Color(0xD910141D), CircleShape).padding(horizontal = 8.dp, vertical = 3.dp)) {
+private fun MediaPill(compact: Boolean = false, content: @Composable () -> Unit) {
+    Box(
+        Modifier.background(Color(0xD910141D), CircleShape)
+            .padding(horizontal = if (compact) 5.dp else 8.dp, vertical = if (compact) 2.dp else 3.dp)
+    ) {
         content()
     }
 }

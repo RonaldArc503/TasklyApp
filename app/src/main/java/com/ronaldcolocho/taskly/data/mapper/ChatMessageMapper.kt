@@ -34,7 +34,8 @@ fun ChatConversationDto.toDomain(currentUserId: String): ChatConversation = Chat
     isGroup = this.kind == "group" || this.name != null,
     name = this.name,
     pinnedMessages = this.pinnedMessages?.map { it.toDomain() } ?: emptyList(),
-    sharedDeletedThrough = this.sharedDeletedThrough
+    sharedDeletedThrough = this.sharedDeletedThrough,
+    photoURL = this.photoURL
 )
 
 fun ChatAttachmentDto.toDomain(): ChatAttachment = ChatAttachment(

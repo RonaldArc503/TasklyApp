@@ -9,10 +9,12 @@ import com.ronaldcolocho.taskly.domain.model.ChatAttachmentRef
 import com.ronaldcolocho.taskly.domain.model.ChatMessage
 import com.ronaldcolocho.taskly.domain.model.referenceIn
 import com.ronaldcolocho.taskly.domain.repository.IChatRepository
+import com.ronaldcolocho.taskly.domain.repository.ICloudinaryRepository
 import com.ronaldcolocho.taskly.domain.repository.IPresenceRepository
 import com.ronaldcolocho.taskly.domain.repository.IProfileRepository
 import com.ronaldcolocho.taskly.domain.usecase.GetDeletedMessageIdsUseCase
 import dagger.hilt.android.lifecycle.HiltViewModel
+import java.io.File
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -36,9 +38,11 @@ class ChatInfoViewModel @Inject constructor(
     profileRepository: IProfileRepository,
     presenceRepository: IPresenceRepository,
     private val getDeletedMessageIds: GetDeletedMessageIdsUseCase,
-    savedStateHandle: SavedStateHandle
+    savedStateHandle: SavedStateHandle,
+    private val cloudinary: ICloudinaryRepository
 ) : ViewModel() {
     private val convId: String = checkNotNull(savedStateHandle["convId"])
+    private val openMedia = savedStateHandle.get<Boolean>("media") == true
     private val currentUserId = profileRepository.getCurrentUserId().orEmpty()
     private val _uiState = MutableStateFlow<ChatInfoUiState>(ChatInfoUiState.Loading)
     val uiState = _uiState.asStateFlow()
@@ -50,6 +54,12 @@ class ChatInfoViewModel @Inject constructor(
     val selectedAttachments = _selectedAttachments.asStateFlow()
     private val _deletingAttachments = MutableStateFlow(false)
     val deletingAttachments = _deletingAttachments.asStateFlow()
+    private val _savingGroup = MutableStateFlow(false)
+    val savingGroup = _savingGroup.asStateFlow()
+    private val _groupEditSaved = MutableStateFlow(false)
+    val groupEditSaved = _groupEditSaved.asStateFlow()
+    private val _groupClosed = MutableStateFlow(false)
+    val groupClosed = _groupClosed.asStateFlow()
     private val loadedMessageIds = MutableStateFlow<Set<String>>(emptySet())
     private var oldestLoadedTimestamp: Long? = null
 
@@ -64,6 +74,12 @@ class ChatInfoViewModel @Inject constructor(
     val peerProfile = peerId.flatMapLatest { uid -> uid?.let(profileRepository::getProfile) ?: flowOf(null) }
         .catch { emit(null) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+    val groupPresence = uiState.map { state ->
+        (state as? ChatInfoUiState.Success)?.conversation?.takeIf { it.isGroup }?.participantIds
+            .orEmpty().filterNot { it == currentUserId }.toSet()
+    }.distinctUntilChanged().flatMapLatest(presenceRepository::subscribePresences)
+        .catch { emit(emptyMap()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 
     init {
         viewModelScope.launch {
@@ -99,6 +115,12 @@ class ChatInfoViewModel @Inject constructor(
                     loadedMessageIds.value = emptySet()
                     _selectedAttachments.value = emptySet()
                     oldestLoadedTimestamp = null
+                    if (conversation.isGroup && !openMedia) {
+                        _uiState.value = ChatInfoUiState.Success(
+                            currentUserId, conversation, emptyList(), emptyList(), emptyList(), emptyList(), hasMore = false
+                        )
+                        return@collectLatest
+                    }
                     try {
                         val messages = chatRepository.getChatInfoMessages(convId, currentUserId, PAGE_SIZE)
                         _uiState.value = appendMessages(
@@ -153,6 +175,45 @@ class ChatInfoViewModel @Inject constructor(
     }
 
     fun clearActionError() { _actionError.value = null }
+
+    fun saveGroupDetails(name: String, photo: File?) = saveGroup("No se pudieron guardar los cambios.") {
+        val url = photo?.let { cloudinary.uploadFile(it, "image/jpeg", currentUserId).getOrThrow().url }
+        chatRepository.editGroup(convId, currentUserId, name = name, photoUrl = url).getOrThrow()
+        photo?.delete()
+        _groupEditSaved.value = true
+    }
+
+    fun consumeGroupEditSaved() { _groupEditSaved.value = false }
+
+    fun removeGroupMember(uid: String) = saveGroup("No se pudo quitar al integrante.") {
+        chatRepository.removeGroupMember(convId, currentUserId, uid).getOrThrow()
+    }
+
+    fun leaveGroup() = saveGroup("No se pudo salir del grupo.") {
+        chatRepository.leaveGroup(currentUserId, convId).getOrThrow()
+        _groupClosed.value = true
+    }
+
+    fun deleteGroup() = saveGroup("No se pudo eliminar el grupo.") {
+        chatRepository.disbandGroup(convId, currentUserId).getOrThrow()
+        _groupClosed.value = true
+    }
+
+    private fun saveGroup(error: String, action: suspend () -> Unit) {
+        if (_savingGroup.value) return
+        _savingGroup.value = true
+        viewModelScope.launch {
+            try {
+                action()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                _actionError.value = error
+            } finally {
+                _savingGroup.value = false
+            }
+        }
+    }
 
     fun toggleAttachment(ref: ChatAttachmentRef) {
         if (_deletingAttachments.value) return

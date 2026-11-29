@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Check
@@ -53,6 +54,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
@@ -72,11 +74,13 @@ import com.ronaldcolocho.taskly.ui.screen.chat.ChatVideoDialog
 import com.ronaldcolocho.taskly.ui.screen.chat.AudioCard
 import com.ronaldcolocho.taskly.ui.screen.chat.FileCard
 import com.ronaldcolocho.taskly.ui.screen.chat.LightboxItem
+import com.ronaldcolocho.taskly.ui.screen.chat.chatDirectoryBackground
 import com.ronaldcolocho.taskly.ui.util.initialsOf
 import com.ronaldcolocho.taskly.util.AttachmentActions
 import kotlinx.coroutines.launch
 
 private val ProfileBackground = Color(0xFF14181E)
+private val GroupArchiveBackground = Color(0xFF0F1219)
 private val ProfilePanel = Color(0xFF161B23)
 private val ProfileCard = Color(0xFF1B212B)
 private val ProfileBorder = Color(0xFF2B3444)
@@ -97,12 +101,24 @@ internal enum class ProfileTab(val label: String, val icon: ImageVector, val emp
 fun ChatInfoScreen(
     onNavigateBack: () -> Unit,
     onChatAction: (String) -> Unit,
+    onAddMembers: (String) -> Unit,
     audioController: AudioPlayerController,
     mediaManager: MediaDownloadManager,
     viewModel: ChatInfoViewModel = hiltViewModel(),
-    openMedia: Boolean = false
+    openMedia: Boolean = false,
+    onOpenGroupFiles: (String) -> Unit,
+    onGroupClosed: () -> Unit
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val groupClosed by viewModel.groupClosed.collectAsStateWithLifecycle()
+    val group = (uiState as? ChatInfoUiState.Success)?.conversation?.takeIf { it.isGroup }
+    val groupArchive = group != null && openMedia
+    val groupProfile = group != null && !openMedia
+    var editGroupFromCamera by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    val editingGroup = groupProfile && editGroupFromCamera != null
+    var searchingFiles by rememberSaveable { mutableStateOf(false) }
+    var fileQuery by rememberSaveable { mutableStateOf("") }
+    LaunchedEffect(groupClosed) { if (groupClosed) onGroupClosed() }
     val presence by viewModel.presence.collectAsStateWithLifecycle()
     val peerProfile by viewModel.peerProfile.collectAsStateWithLifecycle()
     val savingFavorite by viewModel.savingFavorite.collectAsStateWithLifecycle()
@@ -138,21 +154,42 @@ fun ChatInfoScreen(
     }
 
     Scaffold(
-        containerColor = ProfileBackground,
+        modifier = if (groupProfile && !editingGroup) Modifier.chatDirectoryBackground() else Modifier,
+        containerColor = when {
+            groupProfile -> Color.Transparent
+            groupArchive -> GroupArchiveBackground
+            else -> ProfileBackground
+        },
         contentColor = ProfileText,
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
-            TopAppBar(
+            if (!editingGroup) TopAppBar(
+                modifier = if (groupProfile) Modifier.padding(horizontal = 4.dp) else Modifier,
+                expandedHeight = if (groupProfile) 52.dp else TopAppBarDefaults.TopAppBarExpandedHeight,
                 title = {
                     if (deleting) Text("Eliminando adjuntos…")
                     else if (selection.isNotEmpty()) Text(if (selection.size == 1) "1 seleccionado" else "${selection.size} seleccionados")
+                    else if (groupArchive) {
+                        Column {
+                            Text("Archivos del grupo", fontSize = 20.sp, fontWeight = FontWeight.SemiBold,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${group.name ?: "Grupo"} · ${groupMemberCount(group.participantIds.size)}",
+                                color = ProfileMuted, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                        }
+                    }
                 },
                 navigationIcon = {
                     IconButton(
                         enabled = !deleting,
                         onClick = if (selection.isEmpty()) onNavigateBack else viewModel::clearAttachmentSelection
                     ) {
-                        if (selection.isEmpty() && !deleting) Icon(Icons.AutoMirrored.Filled.ArrowBack, "Volver")
+                        if (selection.isEmpty() && !deleting) {
+                            Icon(
+                                if (groupProfile) Icons.AutoMirrored.Filled.KeyboardArrowLeft else Icons.AutoMirrored.Filled.ArrowBack,
+                                "Volver",
+                                modifier = if (groupProfile) Modifier.size(28.dp) else Modifier
+                            )
+                        }
                         else Icon(Icons.Default.Close, "Salir de la selección")
                     }
                 },
@@ -175,6 +212,14 @@ fun ChatInfoScreen(
                                 })
                             }
                         }
+                    } else if (groupArchive) {
+                        IconButton(onClick = {
+                            searchingFiles = !searchingFiles
+                            if (!searchingFiles) fileQuery = ""
+                        }) {
+                            Icon(if (searchingFiles) Icons.Default.Close else Icons.Outlined.Search,
+                                if (searchingFiles) "Cerrar búsqueda" else "Buscar en archivos del grupo")
+                        }
                     } else if (uiState is ChatInfoUiState.Success) {
                         Box {
                             IconButton(onClick = { menuOpen = true }) {
@@ -194,7 +239,11 @@ fun ChatInfoScreen(
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = ProfileBackground,
+                    containerColor = when {
+                        groupProfile -> Color.Transparent
+                        groupArchive -> GroupArchiveBackground
+                        else -> ProfileBackground
+                    },
                     navigationIconContentColor = ProfileText,
                     actionIconContentColor = ProfileText
                 )
@@ -205,8 +254,19 @@ fun ChatInfoScreen(
             when (val state = uiState) {
                 ChatInfoUiState.Loading -> CircularProgressIndicator(color = ProfileAccent)
                 is ChatInfoUiState.Error -> Text(state.message, Modifier.padding(24.dp), textAlign = TextAlign.Center)
-                is ChatInfoUiState.Success -> ChatInfoContent(
+                is ChatInfoUiState.Success -> if (editingGroup) {
+                    EditGroupScreen(state.conversation, editGroupFromCamera == true, viewModel) { editGroupFromCamera = null }
+                } else if (state.conversation.isGroup && !openMedia) {
+                    GroupInfoContent(state, viewModel, onNavigateBack,
+                        { onChatAction("search") },
+                        { onAddMembers(state.conversation.id) },
+                        { onOpenGroupFiles(state.conversation.id) },
+                        onEditGroup = { fromCamera -> editGroupFromCamera = fromCamera })
+                } else ChatInfoContent(
                     state, peerProfile, presence, savingFavorite, audioController, mediaManager, openMedia,
+                    groupArchive = groupArchive,
+                    fileQuery = fileQuery,
+                    onFileQueryChange = if (searchingFiles) ({ value -> fileQuery = value }) else null,
                     onMessage = onNavigateBack,
                     onSearch = { onChatAction("search") },
                     onFavorite = viewModel::toggleFavorite,
@@ -293,12 +353,15 @@ private fun ChatInfoContent(
     selectionMode: Boolean,
     onToggleAttachment: (ChatAttachmentRef) -> Unit,
     onCallUnavailable: () -> Unit,
-    onMediaClick: (Int) -> Unit
+    onMediaClick: (Int) -> Unit,
+    groupArchive: Boolean = false,
+    fileQuery: String = "",
+    onFileQueryChange: ((String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     var tab by rememberSaveable { mutableStateOf(ProfileTab.MEDIA) }
     var showAll by rememberSaveable { mutableStateOf(openMedia) }
-    val listState = rememberLazyListState(initialFirstVisibleItemIndex = if (openMedia) 1 else 0)
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = if (openMedia && !groupArchive) 1 else 0)
     val conversation = state.conversation
     val peerId = conversation.participantIds.firstOrNull { it != state.currentUserId }
     val member = if (conversation.isGroup) null else conversation.members[peerId]
@@ -307,7 +370,8 @@ private fun ChatInfoContent(
         peerId == null -> "Mensajes guardados"
         else -> peerProfile?.displayName?.takeIf(String::isNotBlank) ?: member?.displayName ?: "Usuario"
     }
-    val photo = peerProfile?.photoURL?.takeIf(String::isNotBlank) ?: member?.photoURL
+    val photo = if (conversation.isGroup) conversation.photoURL.takeIf(String::isNotBlank)
+        else peerProfile?.photoURL?.takeIf(String::isNotBlank) ?: member?.photoURL
     val phone = peerProfile?.phone?.takeIf(String::isNotBlank) ?: member?.phone.orEmpty()
     val online = presence?.isOnlineNow() == true
     val subtitle = when {
@@ -317,20 +381,29 @@ private fun ChatInfoContent(
         presence != null -> formatLastSeen(presence.lastSeen)
         else -> "Desconectado"
     }
-    val tabCount = when (tab) {
-        ProfileTab.MEDIA -> state.mediaAttachments.size
-        ProfileTab.FILES -> state.files.size
-        ProfileTab.LINKS -> state.links.size
-        ProfileTab.AUDIO -> state.audioAttachments.size
+    val query = fileQuery.trim()
+    val mediaIndices = state.mediaAttachments.indices.filter { index ->
+        val (attachment, messageId) = state.mediaAttachments[index]
+        attachment.name.contains(query, ignoreCase = true) ||
+            state.mediaMessages[messageId]?.text?.contains(query, ignoreCase = true) == true
     }
-    val visibleCount = if (showAll) tabCount else tabCount.coerceAtMost(9)
+    val files = state.files.filter { it.first.name.contains(query, ignoreCase = true) }
+    val links = state.links.filter { it.url.contains(query, ignoreCase = true) }
+    val audios = state.audioAttachments.filter { it.first.name.contains(query, ignoreCase = true) }
+    val tabCount = when (tab) {
+        ProfileTab.MEDIA -> mediaIndices.size
+        ProfileTab.FILES -> files.size
+        ProfileTab.LINKS -> links.size
+        ProfileTab.AUDIO -> audios.size
+    }
+    val visibleCount = if (showAll || groupArchive) tabCount else tabCount.coerceAtMost(9)
 
     LazyColumn(
         state = listState,
         modifier = Modifier.widthIn(max = 640.dp).fillMaxSize(),
         contentPadding = PaddingValues(bottom = 16.dp)
     ) {
-        item {
+        if (!groupArchive) item {
             Column(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
@@ -383,7 +456,12 @@ private fun ChatInfoContent(
         }
         item {
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                ProfileTabs(tab) { item ->
+                onFileQueryChange?.let {
+                    OutlinedTextField(fileQuery, it, Modifier.fillMaxWidth().padding(vertical = 8.dp), singleLine = true,
+                        placeholder = { Text("Buscar en la pestaña") })
+                }
+                if (groupArchive) GroupArchiveTabs(tab) { tab = it }
+                else ProfileTabs(tab) { item ->
                     if (tab != item) {
                         tab = item
                         showAll = false
@@ -392,7 +470,10 @@ private fun ChatInfoContent(
                 Spacer(Modifier.height(16.dp))
             }
         }
-        item {
+        if (groupArchive) item {
+            Text(if (tabCount == 1) "1 elemento" else "$tabCount elementos",
+                Modifier.padding(start = 20.dp, bottom = 12.dp), color = ProfileMuted)
+        } else item {
             Row(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
                     .background(ProfilePanel).padding(start = 16.dp, end = 8.dp, top = 6.dp),
@@ -407,10 +488,11 @@ private fun ChatInfoContent(
             }
         }
         when (tab) {
-            ProfileTab.MEDIA -> items((0 until visibleCount).chunked(3)) { row ->
+            ProfileTab.MEDIA -> items(mediaIndices.take(visibleCount).chunked(3)) { row ->
                 Row(
-                    Modifier.fillMaxWidth().background(ProfilePanel).padding(horizontal = 16.dp).padding(bottom = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    Modifier.fillMaxWidth().background(if (groupArchive) GroupArchiveBackground else ProfilePanel)
+                        .padding(horizontal = 16.dp).padding(bottom = if (groupArchive) 4.dp else 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (groupArchive) 4.dp else 6.dp)
                 ) {
                     row.forEach { index ->
                         val (attachment, messageId) = state.mediaAttachments[index]
@@ -425,7 +507,7 @@ private fun ChatInfoContent(
                     repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
                 }
             }
-            ProfileTab.FILES -> items(state.files.take(visibleCount)) { (attachment, messageId) ->
+            ProfileTab.FILES -> items(files.take(visibleCount)) { (attachment, messageId) ->
                 val ref = attachment.referenceIn(messageId)
                 val select = { onToggleAttachment(ref) }
                 Box(sharedRow()) {
@@ -440,7 +522,7 @@ private fun ChatInfoContent(
                     }
                 }
             }
-            ProfileTab.LINKS -> items(state.links.take(visibleCount)) { link ->
+            ProfileTab.LINKS -> items(links.take(visibleCount)) { link ->
                 Box(sharedRow()) {
                     Row(
                         Modifier.fillMaxWidth().clip(CardShape).background(ProfileCard)
@@ -453,7 +535,7 @@ private fun ChatInfoContent(
                     }
                 }
             }
-            ProfileTab.AUDIO -> items(state.audioAttachments.take(visibleCount)) { (attachment, messageId) ->
+            ProfileTab.AUDIO -> items(audios.take(visibleCount)) { (attachment, messageId) ->
                 val ref = attachment.referenceIn(messageId)
                 val select = { onToggleAttachment(ref) }
                 Box(sharedRow()) {
@@ -466,16 +548,35 @@ private fun ChatInfoContent(
                 }
             }
         }
-        if (tabCount == 0 || state.hasMore && (showAll || visibleCount == tabCount) || state.isLoadingMore) {
+        if (tabCount == 0 || state.hasMore && (groupArchive || showAll || visibleCount == tabCount) || state.isLoadingMore) {
             item {
-                Column(sharedRow(), horizontalAlignment = Alignment.CenterHorizontally) {
-                    if (tabCount == 0) Text(tab.emptyText, Modifier.padding(16.dp), color = ProfileMuted)
+                Column(if (groupArchive) Modifier.fillMaxWidth().padding(horizontal = 16.dp) else sharedRow(),
+                    horizontalAlignment = Alignment.CenterHorizontally) {
+                    if (tabCount == 0) Text(if (query.isBlank()) tab.emptyText else "Sin resultados en los elementos cargados.", Modifier.padding(16.dp), color = ProfileMuted)
                     if (state.isLoadingMore) CircularProgressIndicator(Modifier.size(28.dp), color = ProfileAccent)
                     else if (state.hasMore) {
                         TextButton(onClick = onLoadMore, colors = ButtonDefaults.textButtonColors(contentColor = ProfileAccent)) {
                             Text("Cargar más")
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GroupArchiveTabs(tab: ProfileTab, onSelect: (ProfileTab) -> Unit) {
+    Column {
+        Row(Modifier.fillMaxWidth().selectableGroup()) {
+            ProfileTab.entries.forEach { item ->
+                Column(Modifier.weight(1f).selectable(item == tab, role = Role.Tab, onClick = { onSelect(item) }),
+                    horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(Modifier.heightIn(min = 48.dp).padding(horizontal = 2.dp), contentAlignment = Alignment.Center) {
+                        Text(item.label, color = if (item == tab) ProfileAccent else ProfileMuted,
+                            fontSize = 13.sp, letterSpacing = 0.sp, maxLines = 2, textAlign = TextAlign.Center)
+                    }
+                    HorizontalDivider(thickness = 2.dp, color = if (item == tab) ProfileAccent else ProfileBorder)
                 }
             }
         }

@@ -7,5 +7,6 @@ data class UserProfile(
     val emailLower: String = "",
     val phone: String,
     val photoURL: String = "",
-    val createdAt: Long = 0L
+    val createdAt: Long = 0L,
+    val username: String = ""
 )

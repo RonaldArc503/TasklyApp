@@ -6,6 +6,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import com.ronaldcolocho.taskly.domain.model.OnlineMusicSource
 
+@androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
 internal fun AudioTrack.toPlaybackMediaItem(uri: Uri = Uri.parse(url)): MediaItem = MediaItem.Builder()
     .setMediaId(id).setUri(uri).setCustomCacheKey(OnlineMusicSource.cacheKey(url))
     .setMediaMetadata(MediaMetadata.Builder().setTitle(name).setArtist(artist)

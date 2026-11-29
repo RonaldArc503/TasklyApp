@@ -4,6 +4,8 @@ import android.content.Context
 import android.util.Log
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.MetadataChanges
+import com.google.firebase.firestore.Source
 import com.ronaldcolocho.taskly.domain.model.MusicPlaylist
 import com.ronaldcolocho.taskly.domain.model.MusicTrack
 import com.ronaldcolocho.taskly.domain.repository.IMusicRepository
@@ -152,6 +154,19 @@ class MusicRepositoryImpl @Inject constructor(
         awaitClose { listener.remove() }
     }
 
+    override fun observePlaylistContainsTrack(userId: String, playlistId: String, trackId: String): Flow<Boolean> =
+        callbackFlow {
+            val listener = playlists(userId).document(playlistId).collection("tracks")
+                .whereEqualTo("mediaId", trackId).limit(1)
+                .addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
+                    if (error != null) close(error)
+                    else if (snapshot != null && (!snapshot.isEmpty || !snapshot.metadata.isFromCache)) {
+                        trySend(!snapshot.isEmpty)
+                    }
+                }
+            awaitClose { listener.remove() }
+        }.distinctUntilChanged()
+
     override suspend fun downloadedAudioTracks(): List<MusicTrack> = mediaCache.downloadedAudioReferences().map {
         MusicTrack(
             id = it.mediaId, url = it.url, name = it.name,
@@ -203,15 +218,21 @@ class MusicRepositoryImpl @Inject constructor(
             require(userId.isNotBlank() && playlistId.isNotBlank()) { "Lista no valida." }
             require(track.id.isNotBlank() && track.url.isNotBlank()) { "Audio no valido." }
             val playlist = playlists(userId).document(playlistId)
-            val trackDocument = playlist.collection("tracks").document(trackDocumentId)
+            val tracks = playlist.collection("tracks")
+            val trackDocument = tracks.document(trackDocumentId)
+            // Older track documents can carry the same mediaId under a different key.
+            val existingTrack = tracks.whereEqualTo("mediaId", track.id).limit(1)
+                .get(Source.SERVER).await().documents.firstOrNull()?.reference
             val now = System.currentTimeMillis()
 
-            // The track document id is the attachment publicId. A transaction keeps this
-            // deduplication and the parent count correct even when two taps race.
+            // A transaction protects the canonical track document and the playlist count.
             firestore.runTransaction { transaction ->
                 val list = transaction.get(playlist)
+                check(list.exists()) { "La lista ya no está disponible." }
                 check(list.getString("sharedOwnerId").isNullOrBlank()) { "Esta lista compartida es de solo lectura." }
-                val alreadyAdded = transaction.get(trackDocument).exists()
+                val alreadyAdded = transaction.get(trackDocument).exists() ||
+                    (existingTrack != null && existingTrack != trackDocument &&
+                        transaction.get(existingTrack).getString("mediaId") == track.id)
                 if (alreadyAdded) return@runTransaction
                 transaction.set(trackDocument, track.toMap(now, now))
                 transaction.update(

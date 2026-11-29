@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
@@ -49,7 +48,6 @@ import androidx.compose.ui.unit.sp
 import com.ronaldcolocho.taskly.R
 import com.ronaldcolocho.taskly.audio.LyricsAnimationMode
 import com.ronaldcolocho.taskly.domain.model.LyricsLine
-import com.ronaldcolocho.taskly.domain.model.LyricsLookup
 import com.ronaldcolocho.taskly.domain.model.SongLyrics
 import com.ronaldcolocho.taskly.domain.model.activeLyricsLine
 import com.ronaldcolocho.taskly.ui.theme.BricolageGrotesque
@@ -68,67 +66,38 @@ internal fun lyricsTextAccent(accent: Color, background: Color, onSurface: Color
 
 @Composable
 internal fun MusicLyricsPane(
-    state: MusicLyricsState,
+    lyrics: SongLyrics,
+    translation: MusicLyricsTranslation?,
     positionMs: Long,
     onSurface: Color,
     secondary: Color,
     accent: Color,
     isPlaying: Boolean = true,
-    animationMode: LyricsAnimationMode = LyricsAnimationMode.STATIC,
-    onRetry: () -> Unit
+    animationMode: LyricsAnimationMode = LyricsAnimationMode.STATIC
 ) {
     Box(Modifier.fillMaxSize().padding(horizontal = 18.dp).testTag("music_lyrics_pane"), contentAlignment = Alignment.Center) {
-        when {
-            state.loading || state.result == null -> Column(horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                CircularProgressIndicator(color = accent)
-                Text("Buscando letra…", color = secondary)
-            }
-            state.result is LyricsLookup.Found -> {
-                val lyrics = state.result.lyrics
-                if (lyrics.instrumental) {
-                    LyricsMessage("Canción instrumental", "Esta canción no tiene letra.", secondary, lyrics.provider)
-                } else {
-                    val translation = state.translation
-                    if (lyrics.lines.isNotEmpty()) SyncedMusicLyrics(
-                        lyrics = lyrics,
-                        translation = translation,
-                        positionMs = positionMs,
-                        isPlaying = isPlaying,
-                        animationMode = animationMode,
-                        onSurface = onSurface,
-                        secondary = secondary,
-                        accent = accent
-                    ) else Column(Modifier.fillMaxSize()) {
-                        val original = remember(lyrics) { lyrics.translationLines() }
-                        val translated = (translation as? MusicLyricsTranslation.Shown)?.lines.orEmpty()
-                        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(vertical = 12.dp)) {
-                            itemsIndexed(original) { index, line ->
-                                Column {
-                                    Text(line, color = onSurface, fontFamily = BricolageGrotesque,
-                                        fontSize = 22.sp, lineHeight = 34.sp)
-                                    LyricsTranslationLine(translated.getOrNull(index), secondary)
-                                }
-                            }
-                        }
-                        LyricsFooter(lyrics, translation, onSurface, secondary, accent)
+        if (lyrics.lines.isNotEmpty()) SyncedMusicLyrics(
+            lyrics = lyrics,
+            translation = translation,
+            positionMs = positionMs,
+            isPlaying = isPlaying,
+            animationMode = animationMode,
+            onSurface = onSurface,
+            secondary = secondary,
+            accent = accent
+        ) else Column(Modifier.fillMaxSize()) {
+            val original = remember(lyrics) { lyrics.translationLines() }
+            val translated = (translation as? MusicLyricsTranslation.Shown)?.lines.orEmpty()
+            LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(vertical = 12.dp)) {
+                itemsIndexed(original) { index, line ->
+                    Column {
+                        Text(line, color = onSurface, fontFamily = BricolageGrotesque,
+                            fontSize = 22.sp, lineHeight = 34.sp)
+                        LyricsTranslationLine(translated.getOrNull(index), secondary)
                     }
                 }
             }
-            else -> Column(horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(if (state.result is LyricsLookup.Failed) state.result.message else "Letra no disponible",
-                    color = secondary, fontFamily = BricolageGrotesque, fontSize = 18.sp)
-                if (state.result is LyricsLookup.NotFound) Text("No encontramos una letra que coincida con esta versión.",
-                    color = secondary, fontSize = 13.sp)
-                if (state.retrySeconds > 0) Text(
-                    if (state.autoRetry) "Reintentando automáticamente en ${state.retrySeconds} s…"
-                    else "Puedes reintentar en ${state.retrySeconds} s",
-                    color = secondary, fontSize = 13.sp)
-                TextButton(onClick = onRetry, enabled = !state.loading && state.retrySeconds == 0) {
-                    Text("Reintentar", color = if (state.retrySeconds == 0) accent else secondary)
-                }
-            }
+            LyricsFooter(lyrics, translation, onSurface, secondary, accent)
         }
     }
 }
@@ -170,15 +139,6 @@ private fun LyricsTranslationLine(text: String?, color: Color) {
     if (!text.isNullOrBlank()) {
         Text(text, color = color, fontFamily = BricolageGrotesque, fontWeight = FontWeight.Medium,
             fontSize = 15.sp, lineHeight = 21.sp)
-    }
-}
-
-@Composable
-private fun LyricsMessage(title: String, message: String, color: Color, provider: String) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(title, color = color, fontFamily = BricolageGrotesque, fontSize = 22.sp)
-        Text(message, color = color, fontSize = 14.sp)
-        Text(provider, color = color, fontSize = 11.sp)
     }
 }
 

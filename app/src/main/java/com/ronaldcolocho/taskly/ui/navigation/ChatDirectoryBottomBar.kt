@@ -13,12 +13,14 @@ import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -27,7 +29,15 @@ import androidx.compose.ui.unit.sp
 import com.ronaldcolocho.taskly.ui.theme.*
 
 @Composable
-internal fun ChatDirectoryBottomBar(onSelect: (Route) -> Unit) {
+internal fun OutlinedMainBottomBar(selectedRoute: Route, onSelect: (Route) -> Unit) {
+    val chat = selectedRoute == Route.ChatList
+    val reminders = selectedRoute == Route.Reminders
+    val colors = MaterialTheme.colorScheme
+    val barColor = when {
+        chat -> ChatSurface
+        reminders -> colors.surface.copy(alpha = 0.46f).compositeOver(colors.background)
+        else -> colors.background
+    }
     val items = listOf(
         Triple(Route.Home, "Inicio", Icons.Outlined.Home),
         Triple(Route.Tasks, "Tareas", Icons.AutoMirrored.Outlined.List),
@@ -35,18 +45,28 @@ internal fun ChatDirectoryBottomBar(onSelect: (Route) -> Unit) {
         Triple(Route.Reminders, "Avisos", Icons.Outlined.Notifications),
         Triple(Route.Profile, "Perfil", Icons.Outlined.PersonOutline)
     )
-    Column(Modifier.fillMaxWidth().background(ChatSurface).navigationBarsPadding()) {
-        HorizontalDivider(color = ChatBarBorder)
+    Column(Modifier.fillMaxWidth().background(barColor).navigationBarsPadding()) {
+        HorizontalDivider(color = if (chat) ChatBarBorder else colors.outlineVariant)
         Row(
             Modifier.fillMaxWidth().selectableGroup().padding(horizontal = 8.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             items.forEach { (route, label, icon) ->
-                val selected = route == Route.ChatList
-                val tint = if (selected) ChatAccent else ChatMuted
+                val selected = route == selectedRoute
+                val tint = when {
+                    chat -> if (selected) ChatAccent else ChatMuted
+                    selected && reminders -> colors.onSecondaryContainer
+                    selected -> colors.primary
+                    else -> colors.onSurfaceVariant
+                }
+                val selection = when {
+                    selected && chat -> ChatAccentContainer
+                    selected && reminders -> colors.secondaryContainer
+                    else -> Color.Transparent
+                }
                 Column(
                     Modifier.weight(1f).heightIn(min = 56.dp).clip(RoundedCornerShape(18.dp))
-                        .background(if (selected) ChatAccentContainer else Color.Transparent)
+                        .background(selection)
                         .selectable(selected, role = Role.Tab, onClick = { onSelect(route) })
                         .padding(horizontal = 2.dp, vertical = 7.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,

@@ -45,5 +45,5 @@ fun filterMusicLibrary(
     })
 }
 
-private fun normalizeMusicQuery(value: String): String = Normalizer.normalize(value, Normalizer.Form.NFD)
+internal fun normalizeMusicQuery(value: String): String = Normalizer.normalize(value, Normalizer.Form.NFD)
     .replace(Regex("\\p{M}+"), "").lowercase(java.util.Locale.ROOT).trim()

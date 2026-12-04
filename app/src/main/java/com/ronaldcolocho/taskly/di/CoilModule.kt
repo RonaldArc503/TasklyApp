@@ -11,6 +11,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import okhttp3.OkHttpClient
 import java.io.File
+import javax.inject.Named
 import javax.inject.Singleton
 
 @Module
@@ -37,4 +38,10 @@ object CoilModule {
             .crossfade(false)
             .build()
     }
+
+    @Provides
+    @Singleton
+    @Named("playlistArtwork")
+    fun providePlaylistArtworkImageLoader(imageLoader: ImageLoader): ImageLoader =
+        imageLoader.newBuilder().respectCacheHeaders(false).build()
 }

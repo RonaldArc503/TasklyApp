@@ -92,7 +92,8 @@ private fun MusicNavigationPlayer(
         onToggleFavorite = { favorites.toggle(track) },
         playlistButton = { MusicPlayerAddToPlaylist(song, trackActions, onSurface) },
         onPlayPause = controller::toggleCurrent, onClick = onOpenPlayer,
-        onSwipeLeft = { controller.prev(forceTrackChange = true) }, onSwipeRight = controller::next
+        onPreviousTrack = { controller.prev(forceTrackChange = true) },
+        onNextTrack = controller::next
     )
     MusicActionNotice(notice?.takeIf { it.favorite == null }?.message, favorites::clearNotice)
 }

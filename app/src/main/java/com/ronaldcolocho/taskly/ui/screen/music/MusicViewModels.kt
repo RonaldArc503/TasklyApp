@@ -46,7 +46,6 @@ class MusicViewModel @Inject constructor(
     val playlists = userId?.let { musicRepository.observePlaylists(it) }
         ?.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
         ?: MutableStateFlow(emptyList())
-    private val playlistCollages = mutableMapOf<String, Pair<MusicPlaylist, List<String>>>()
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
     internal val homeFavorites = userId?.let { uid ->
@@ -63,17 +62,7 @@ class MusicViewModel @Inject constructor(
 
     internal fun playlistCollage(playlist: MusicPlaylist): Flow<List<String>> = flow {
         val uid = userId ?: return@flow
-        if (playlist.isFavorites || playlist.coverUrl.isNotBlank()) return@flow
-        val cached = playlistCollages[playlist.id]
-        if (cached?.first == playlist) {
-            emit(cached.second)
-        } else {
-            val covers = musicRepository.loadPlaylistCollage(
-                playlist.sharedOwnerId.ifBlank { uid }, playlist.sharedPlaylistId.ifBlank { playlist.id }
-            )
-            playlistCollages[playlist.id] = playlist to covers
-            emit(covers)
-        }
+        emit(musicRepository.loadPlaylistCollage(uid, playlist))
     }.catch { emit(emptyList()) }
 
     fun createPlaylist(name: String, onCreated: (String) -> Unit) {

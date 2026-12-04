@@ -26,7 +26,8 @@ data class MusicPlaylist(
     val sharedOwnerId: String = "",
     val sharedPlaylistId: String = "",
     val shareId: String = "",
-    val coverColor: MusicPlaylistCoverColor? = null
+    val coverColor: MusicPlaylistCoverColor? = null,
+    val sharedSourceUpdatedAt: Long? = null
 ) {
     val isFavorites: Boolean get() = id == FAVORITES_ID
     val editable: Boolean get() = !isFavorites && sharedOwnerId.isBlank()

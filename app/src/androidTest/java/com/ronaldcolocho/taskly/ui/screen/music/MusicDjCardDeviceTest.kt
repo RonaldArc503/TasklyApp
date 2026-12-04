@@ -25,7 +25,9 @@ import com.ronaldcolocho.taskly.audio.AudioPlayerState
 import com.ronaldcolocho.taskly.audio.AudioTrack
 import com.ronaldcolocho.taskly.audio.DjCardState
 import com.ronaldcolocho.taskly.audio.DjStatus
+import com.ronaldcolocho.taskly.di.MediaEntryPoint
 import com.ronaldcolocho.taskly.ui.theme.TasklyTheme
+import dagger.hilt.android.EntryPointAccessors
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -113,26 +115,52 @@ class MusicDjCardDeviceTest {
         val chosen = mutableListOf<String>()
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { activity ->
+                val controller = EntryPointAccessors.fromApplication(
+                    activity.applicationContext, MediaEntryPoint::class.java
+                ).audioPlayerController()
                 activity.setContent {
                     TasklyTheme {
                         val show = remember { mutableStateOf(false) }
-                        MusicDjCard(DjCardState(), animationsEnabled = false, onStart = { show.value = true },
-                            onNext = {}, onStop = {}, onOpenPlayer = {}, onResume = {})
-                        if (show.value) MusicDjSourceSheet("Dime", onDismiss = { show.value = false }, onCurrent = {
-                            chosen += "current"; show.value = false
-                        }, onSearch = {
-                            chosen += it; show.value = false
-                        })
+                        val searching = remember { mutableStateOf(false) }
+                        val currentSong = remember { mutableStateOf<String?>("Dime") }
+                        if (searching.value) {
+                            MusicDiscoverScreen(controller, onBack = { searching.value = false },
+                                djQuery = "", onDjSong = { _, _ -> })
+                        } else {
+                            MusicDjCard(DjCardState(), animationsEnabled = false, onStart = { show.value = true },
+                                onNext = {}, onStop = {}, onOpenPlayer = {}, onResume = {})
+                            if (show.value) MusicDjSourceSheet(currentSong.value, onDismiss = { show.value = false }, onCurrent = {
+                                chosen += "current"
+                                currentSong.value = null
+                                show.value = false
+                            }, onSearch = { query ->
+                                chosen += query
+                                show.value = false
+                                searching.value = query.isEmpty()
+                            })
+                        }
                     }
                 }
             }
             compose.onNodeWithText("Iniciar DJ").performClick()
             compose.onNodeWithText("¿Con qué arrancamos?").assertIsDisplayed()
-            compose.onNodeWithText("Empezar con Dime").performClick()
+            compose.onNode(hasText("Empezar con") and hasText("Dime") and hasClickAction()).performClick()
             compose.onNodeWithText("Iniciar DJ").performClick()
-            compose.onNodeWithText("Corridos").performClick()
+            compose.onNodeWithText("Empezar con").assertDoesNotExist()
+            val corridos = compose.onNodeWithText("Corridos")
+            val regueton = compose.onNodeWithText("Reguetón")
+            val leftTile = corridos.getUnclippedBoundsInRoot()
+            val rightTile = regueton.getUnclippedBoundsInRoot()
+            assertEquals(leftTile.top, rightTile.top)
+            assertTrue(leftTile.right < rightTile.left)
+            corridos.performClick()
             compose.onNodeWithText("Iniciar DJ").performClick()
             compose.onNodeWithText("Buscar canción o artista").performClick()
+            compose.onNodeWithText("Descubrir").assertIsDisplayed()
+            compose.onNodeWithText("Reggaetón").assertIsDisplayed()
+            compose.onNodeWithContentDescription("Buscar música").assertIsDisplayed()
+            compose.onNodeWithContentDescription("Volver").performClick()
+            compose.onNodeWithText("Iniciar DJ").assertIsDisplayed()
             compose.runOnIdle { assertEquals(listOf("current", "corridos regional mexicano", ""), chosen) }
         }
     }

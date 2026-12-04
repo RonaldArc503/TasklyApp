@@ -7,31 +7,39 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.MicNone
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
@@ -39,9 +47,10 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,10 +60,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -65,10 +76,56 @@ import com.ronaldcolocho.taskly.audio.DjCardState
 import com.ronaldcolocho.taskly.audio.DjStatus
 import com.ronaldcolocho.taskly.audio.DjTheme
 import com.ronaldcolocho.taskly.ui.theme.BricolageGrotesque
+import com.ronaldcolocho.taskly.ui.theme.ChatFont
+import com.ronaldcolocho.taskly.ui.theme.MareaBackgroundLight
+import com.ronaldcolocho.taskly.ui.theme.MareaOnSurfaceLight
+import com.ronaldcolocho.taskly.ui.theme.MareaSecondaryLight
+import com.ronaldcolocho.taskly.ui.theme.MareaSurfaceLight
 import kotlin.math.sin
 
 private val DjControl = Color(0xFF21444B)
 private val DjLabel = Color(0xFFADC1CB)
+private val DjSourceLime = Color(0xFF9EDA58)
+private val DjSourceOnLime = Color(0xFF182707)
+
+private data class DjSourceColors(
+    val background: Color,
+    val tile: Color,
+    val text: Color,
+    val secondary: Color,
+    val handle: Color,
+    val tileBorder: Color,
+    val songBorder: Color,
+    val playTile: Color,
+    val highlightedTile: Color,
+    val tileAccent: Color,
+)
+
+private val DjSourceDarkColors = DjSourceColors(
+    background = Color(0xFF111E30),
+    tile = Color(0xFF14283C),
+    text = Color(0xFFF2F7FB),
+    secondary = Color(0xFFA4B4C5),
+    handle = Color(0xFF5A697B),
+    tileBorder = Color(0xFF3B5167),
+    songBorder = Color(0xFF547360),
+    playTile = Color(0xFF27413F),
+    highlightedTile = Color(0xFF243C36),
+    tileAccent = DjSourceLime,
+)
+
+private val DjSourceLightColors = DjSourceColors(
+    background = MareaBackgroundLight,
+    tile = MareaSurfaceLight,
+    text = MareaOnSurfaceLight,
+    secondary = MareaSecondaryLight,
+    handle = MareaSecondaryLight,
+    tileBorder = Color(0xFFB4C4D1),
+    songBorder = Color(0xFF799A59),
+    playTile = Color(0xFFE2F0D5),
+    highlightedTile = Color(0xFFEDF7E0),
+    tileAccent = Color(0xFF486E25),
+)
 
 private data class DjStation(val label: String, val query: String, val opening: List<Int>)
 
@@ -165,29 +222,103 @@ internal fun MusicDjCard(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun MusicDjSourceSheet(currentSong: String?, onDismiss: () -> Unit, onCurrent: () -> Unit, onSearch: (String) -> Unit) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 22.dp, end = 22.dp, bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("¿Con qué arrancamos?", style = MaterialTheme.typography.headlineSmall,
-                fontFamily = BricolageGrotesque, fontWeight = FontWeight.Bold)
-            if (currentSong != null) {
-                TextButton(onClick = onCurrent, modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 10.dp)) {
-                    Text("Empezar con $currentSong", modifier = Modifier.fillMaxWidth(), maxLines = 2,
-                        overflow = TextOverflow.Ellipsis)
-                }
+    val colors = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) DjSourceDarkColors else DjSourceLightColors
+    val configuration = LocalConfiguration.current
+    val compact = configuration.screenWidthDp < 360
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.heightIn(min = (configuration.screenHeightDp * 0.71f).dp),
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
+        containerColor = colors.background,
+        contentColor = colors.text,
+        scrimColor = Color.Black.copy(alpha = 0.62f),
+        dragHandle = {
+            Box(Modifier.padding(top = 12.dp, bottom = 20.dp).size(width = 40.dp, height = 4.dp)
+                .background(colors.handle, CircleShape))
+        },
+    ) {
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                .padding(start = 20.dp, end = 20.dp, bottom = 24.dp),
+        ) {
+            Text("¿Con qué arrancamos?", color = colors.text, fontFamily = BricolageGrotesque,
+                fontSize = 24.sp, lineHeight = 29.sp, fontWeight = FontWeight.ExtraBold)
+            Spacer(Modifier.height(15.dp))
+            if (!currentSong.isNullOrBlank()) {
+                DjSourceCurrentSong(currentSong, colors, onCurrent)
+                Spacer(Modifier.height(16.dp))
             }
-            Button(onClick = { onSearch("") }, modifier = Modifier.fillMaxWidth()) { Text("Buscar canción o artista") }
-            Text("Elegir un ambiente", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 6.dp))
-            djStations.chunked(2).forEach { row ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    row.forEach { (label, query) ->
-                        FilterChip(selected = false, onClick = { onSearch(query) }, label = { Text(label) },
-                            modifier = Modifier.weight(1f))
+            Button(
+                onClick = { onSearch("") },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(containerColor = DjSourceLime, contentColor = DjSourceOnLime),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+            ) {
+                Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(21.dp))
+                Spacer(Modifier.width(9.dp))
+                Text("Buscar canción o artista", fontFamily = BricolageGrotesque,
+                    fontWeight = FontWeight.ExtraBold, fontSize = if (compact) 15.sp else 16.sp, lineHeight = 20.sp)
+            }
+            Spacer(Modifier.height(20.dp))
+            Text("Elegir un ambiente", color = colors.secondary, fontFamily = ChatFont, fontWeight = FontWeight.SemiBold,
+                fontSize = 14.sp, lineHeight = 18.sp)
+            Spacer(Modifier.height(15.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                djStations.chunked(2).forEach { stations ->
+                    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        stations.forEach { station ->
+                            DjSourceStation(station.label, colors, compact, Modifier.weight(1f).fillMaxHeight()) {
+                                onSearch(station.query)
+                            }
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun DjSourceCurrentSong(song: String, colors: DjSourceColors, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(18.dp)
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 70.dp).clip(shape).background(colors.tile)
+            .border(1.dp, colors.songBorder, shape).clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 15.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(40.dp).background(colors.playTile, RoundedCornerShape(13.dp)), contentAlignment = Alignment.Center) {
+            Icon(Icons.Default.PlayArrow, contentDescription = null, tint = colors.tileAccent, modifier = Modifier.size(21.dp))
+        }
+        Column {
+            Text("Empezar con", color = colors.secondary, fontFamily = ChatFont, fontSize = 13.sp, lineHeight = 17.sp)
+            Text(song, color = colors.text, fontFamily = ChatFont, fontWeight = FontWeight.Bold, fontSize = 16.sp,
+                lineHeight = 20.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+private fun DjSourceStation(label: String, colors: DjSourceColors, compact: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(16.dp)
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val focused by interactionSource.collectIsFocusedAsState()
+    val highlighted = pressed || focused
+    Box(
+        modifier.heightIn(min = 49.dp).clip(shape)
+            .background(if (highlighted) colors.highlightedTile else colors.tile)
+            .border(1.dp, if (highlighted) colors.tileAccent else colors.tileBorder, shape)
+            .clickable(interactionSource = interactionSource, indication = null, role = Role.Button, onClick = onClick)
+            .padding(horizontal = if (compact) 12.dp else 16.dp, vertical = 8.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Text(label, color = if (highlighted) colors.tileAccent else colors.text, fontFamily = ChatFont,
+            fontSize = if (compact) 14.sp else 16.sp, lineHeight = 20.sp,
+            fontWeight = if (highlighted) FontWeight.Bold else FontWeight.Normal)
     }
 }
 

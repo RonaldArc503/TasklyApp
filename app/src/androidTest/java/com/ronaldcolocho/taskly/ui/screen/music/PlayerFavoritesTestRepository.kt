@@ -21,7 +21,7 @@ internal class PlayerFavoritesTestRepository : IMusicRepository {
     override fun observeMostPlayed(): Flow<List<MusicTrack>> = flowOf(emptyList())
     override suspend fun recordPlayback(track: MusicTrack) = Unit
     override fun observePlaylists(userId: String): Flow<List<MusicPlaylist>> = flowOf(emptyList())
-    override suspend fun loadPlaylistCollage(userId: String, playlistId: String): List<String> = emptyList()
+    override suspend fun loadPlaylistCollage(userId: String, playlist: MusicPlaylist): List<String> = emptyList()
     override fun observePlaylistTracks(userId: String, playlistId: String): Flow<List<MusicTrack>> = flowOf(emptyList())
     override fun observePlaylistContainsTrack(userId: String, playlistId: String, trackId: String): Flow<Boolean> = flowOf(false)
     override suspend fun downloadedAudioTracks(): List<MusicTrack> = emptyList()

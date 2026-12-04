@@ -22,19 +22,27 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.ronaldcolocho.taskly.di.MediaEntryPoint
 import com.ronaldcolocho.taskly.domain.model.MUSIC_PLAYLIST_COLLAGE_SIZE
 import com.ronaldcolocho.taskly.domain.model.MusicPlaylist
+import dagger.hilt.android.EntryPointAccessors
 
 @Composable
 internal fun PlaylistGridArtwork(playlist: MusicPlaylist, collage: List<String>, modifier: Modifier = Modifier) {
+    val appContext = LocalContext.current.applicationContext
+    val imageLoader = remember(appContext) {
+        EntryPointAccessors.fromApplication(appContext, MediaEntryPoint::class.java).playlistArtworkImageLoader()
+    }
     Box(modifier, contentAlignment = Alignment.Center) {
         when {
             playlist.isFavorites -> Icon(Icons.Default.Favorite, null, Modifier.size(46.dp), tint = Color.White)
             playlist.coverUrl.isNotBlank() -> AsyncImage(
                 model = playlist.coverUrl,
                 contentDescription = playlist.name,
+                imageLoader = imageLoader,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop
             )
@@ -52,6 +60,7 @@ internal fun PlaylistGridArtwork(playlist: MusicPlaylist, collage: List<String>,
                                     AsyncImage(
                                         model = url,
                                         contentDescription = null,
+                                        imageLoader = imageLoader,
                                         modifier = Modifier.weight(1f).fillMaxHeight(),
                                         contentScale = ContentScale.Crop,
                                         onLoading = { loaded = loaded - url },

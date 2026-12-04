@@ -16,7 +16,10 @@ import com.ronaldcolocho.taskly.domain.repository.IMusicRepository
 import com.ronaldcolocho.taskly.domain.repository.IMediaCacheRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -46,6 +49,9 @@ class MusicRepositoryImpl @Inject constructor(
     private val mediaCache: IMediaCacheRepository
 ) : IMusicRepository {
     private val preferences = context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
+    private val collagePreferences by lazy {
+        context.getSharedPreferences(PLAYLIST_COLLAGE_PREFERENCES, Context.MODE_PRIVATE)
+    }
     private val history = MutableStateFlow(loadHistory())
     private val historyMutex = Mutex()
     private val legacyMigrationMutex = Mutex()
@@ -125,25 +131,67 @@ class MusicRepositoryImpl @Inject constructor(
             if (error != null) close(error)
             else trySend(snapshot?.takeIf { it.exists() }?.toMusicPlaylist()?.let { source ->
                 list.copy(name = source.name, coverUrl = source.coverUrl, coverColor = source.coverColor, songCount = source.songCount,
-                    updatedAt = maxOf(list.updatedAt, source.updatedAt))
+                    updatedAt = maxOf(list.updatedAt, source.updatedAt), sharedSourceUpdatedAt = source.updatedAt)
             } ?: list)
         }
         awaitClose { listener.remove() }
     }
 
-    override suspend fun loadPlaylistCollage(userId: String, playlistId: String): List<String> {
-        val thumbnails = playlists(userId).document(playlistId).collection("tracks").orderBy("thumbnailUrl")
-        val covers = linkedSetOf<String>()
+    override suspend fun loadPlaylistCollage(userId: String, playlist: MusicPlaylist): List<String> =
+        withContext(Dispatchers.IO) {
+            if (playlist.isFavorites || playlist.coverUrl.isNotBlank()) return@withContext emptyList()
+            val owner = playlist.sharedOwnerId.ifBlank { userId }
+            val sourceId = playlist.sharedPlaylistId.ifBlank { playlist.id }
+            val updatedAt = if (playlist.sharedOwnerId.isBlank()) playlist.updatedAt
+                else playlist.sharedSourceUpdatedAt ?: return@withContext emptyList()
+            val key = "$userId/${playlist.id}"
+            val source = "$owner/$sourceId/${playlist.createdAt}"
+            val revision = "$updatedAt/${playlist.songCount}"
+            val saved = collagePreferences.getString(key, null)?.let { raw ->
+                runCatching { JSONObject(raw) }.getOrNull()
+            }?.takeIf { it.optString("source") == source }
+            val savedCovers = saved?.optJSONArray("covers")
+            val slots = List(MUSIC_PLAYLIST_COLLAGE_SIZE) { savedCovers?.optString(it).orEmpty() }
+
+            val covers = if (saved?.optString("revision") == revision && savedCovers?.length() == slots.size) {
+                slots
+            } else {
+                val refreshed = refreshPlaylistCollage(owner, sourceId, slots)
+                val entry = JSONObject().put("source", source).put("revision", revision)
+                    .put("covers", JSONArray(refreshed))
+                collagePreferences.edit().putString(key, entry.toString()).apply()
+                refreshed
+            }
+            covers.map(String::trim).takeIf { urls ->
+                urls.all(String::isNotEmpty) && urls.toSet().size == MUSIC_PLAYLIST_COLLAGE_SIZE
+            }.orEmpty()
+        }
+
+    private suspend fun refreshPlaylistCollage(owner: String, playlistId: String, slots: List<String>): List<String> {
+        val tracks = playlists(owner).document(playlistId).collection("tracks")
+        val validSlots = coroutineScope {
+            slots.map { url ->
+                async {
+                    if (url.isEmpty()) return@async ""
+                    val matches = tracks.whereEqualTo("thumbnailUrl", url).limit(1).get(Source.SERVER).await()
+                    if (matches.isEmpty) "" else url
+                }
+            }.awaitAll()
+        }
+        val selected = validSlots.filter(String::isNotEmpty).mapTo(mutableSetOf(), String::trim)
+        val replacements = mutableListOf<String>()
+        val thumbnails = tracks.orderBy("thumbnailUrl")
         var previousUrl = ""
-        while (covers.size < MUSIC_PLAYLIST_COLLAGE_SIZE) {
+        while (selected.size < slots.size) {
             // A value cursor skips other tracks that have the same artwork.
             val document = thumbnails.startAfter(previousUrl).limit(1).get(Source.SERVER).await()
                 .documents.firstOrNull()
             val url = document?.get("thumbnailUrl") as? String ?: break
             previousUrl = url
-            if (url.isNotBlank()) covers.add(url.trim())
+            if (url.isNotBlank() && selected.add(url.trim())) replacements.add(url)
         }
-        return if (covers.size == MUSIC_PLAYLIST_COLLAGE_SIZE) covers.toList() else emptyList()
+        val additions = replacements.iterator()
+        return validSlots.map { url -> url.ifEmpty { if (additions.hasNext()) additions.next() else "" } }
     }
 
     override fun observePlaylistTracks(userId: String, playlistId: String): Flow<List<MusicTrack>> = callbackFlow {
@@ -239,6 +287,7 @@ class MusicRepositoryImpl @Inject constructor(
             snapshot = playlist.collection("tracks").limit(MAX_BATCH_WRITES.toLong()).get().await()
         }
         playlist.delete().await()
+        collagePreferences.edit().remove("$userId/$playlistId").apply()
     }
 
     override suspend fun addTrackToPlaylist(userId: String, playlistId: String, track: MusicTrack): Result<Unit> {
@@ -412,6 +461,7 @@ class MusicRepositoryImpl @Inject constructor(
     private companion object {
         const val TAG = "MusicRepository"
         const val PREFERENCES_NAME = "music_history"
+        const val PLAYLIST_COLLAGE_PREFERENCES = "music_playlist_collages"
         const val KEY_HISTORY = "tracks"
         const val MAX_HISTORY_TRACKS = 100
         const val PLAY_DEDUPLICATION_MS = 30_000L

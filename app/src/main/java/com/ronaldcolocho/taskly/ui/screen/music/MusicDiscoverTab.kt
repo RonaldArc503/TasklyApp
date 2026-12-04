@@ -47,9 +47,11 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -61,7 +63,11 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.ronaldcolocho.taskly.data.music.searchCategory
+import com.ronaldcolocho.taskly.domain.model.MusicMoodCollection
 import com.ronaldcolocho.taskly.domain.model.MusicPlaylist
+import com.ronaldcolocho.taskly.domain.model.MusicSearchCategory
 import com.ronaldcolocho.taskly.domain.model.MusicTrack
 import com.ronaldcolocho.taskly.ui.theme.ChatFont
 
@@ -74,7 +80,9 @@ private val DiscoverBackground = listOf(Color(0xFF183240), Color(0xFF0B192A), Co
 private val SearchCategories = listOf(
     MusicSearchCategory.ALL to 72.dp,
     MusicSearchCategory.SONGS to 108.dp,
+    MusicSearchCategory.VIDEOS to 77.dp,
     MusicSearchCategory.ARTISTS to 91.dp,
+    MusicSearchCategory.ALBUMS to 94.dp,
     MusicSearchCategory.PLAYLISTS to 76.dp
 )
 private val GenreColors = listOf(
@@ -109,6 +117,7 @@ internal fun MusicDiscoverTab(
     onLoadMore: () -> Unit,
     onRetry: () -> Unit,
     onOpenPlaylist: (String) -> Unit,
+    onOpenCatalog: (MusicMoodCollection) -> Unit,
     onPlayTrend: (TrendingMusicCard) -> Unit,
     renderTrack: @Composable (MusicTrack, Modifier) -> Unit
 ) {
@@ -166,15 +175,28 @@ internal fun MusicDiscoverTab(
                         DiscoverBackIcon(if (selectingDjSong) "Volver a Inicio de Música" else "Volver a Descubrir")
                     }
                 }
-                val placeholder = if (selectingDjSong) "Canciones, artistas..." else "Canciones, artistas, listas..."
+                val placeholder = if (selectingDjSong) "Canciones, artistas..." else "Canciones, artistas, álbumes..."
                 DiscoverTabSearchBar(state.query, placeholder, onQueryChange, onVoiceSearch,
-                    { focus.clearFocus(); keyboard?.hide() }, Modifier.weight(1f))
+                    {
+                        focus.clearFocus()
+                        keyboard?.hide()
+                        if (state.query.isNotBlank()) onSearch(state.query)
+                    }, Modifier.weight(1f))
             }
 
             Crossfade(showingResults, modifier = Modifier.weight(1f), animationSpec = tween(180), label = "discoverContent") { results ->
                 if (results) {
-                    DiscoverResults(state, playlists, selectingDjSong, onCategory, onSearch, onLoadMore, onRetry,
-                        onOpenPlaylist, renderTrack)
+                    DiscoverResults(state, playlists, selectingDjSong, onCategory, onLoadMore, onRetry,
+                        onOpenPlaylist = {
+                            focus.clearFocus()
+                            keyboard?.hide()
+                            onOpenPlaylist(it)
+                        },
+                        onOpenCatalog = {
+                            focus.clearFocus()
+                            keyboard?.hide()
+                            onOpenCatalog(it)
+                        }, renderTrack = renderTrack)
                 } else {
                     LazyColumn(state = homeScroll, contentPadding = PaddingValues(top = 21.dp, bottom = 20.dp)) {
                         item("genres") { DiscoverGenres(onSearch) }
@@ -402,74 +424,110 @@ private fun DiscoverResults(
     playlists: List<MusicPlaylist>,
     selectingDjSong: Boolean,
     onCategory: (MusicSearchCategory) -> Unit,
-    onSearch: (String) -> Unit,
     onLoadMore: () -> Unit,
     onRetry: () -> Unit,
     onOpenPlaylist: (String) -> Unit,
+    onOpenCatalog: (MusicMoodCollection) -> Unit,
     renderTrack: @Composable (MusicTrack, Modifier) -> Unit
 ) {
-    val category = if (selectingDjSong && state.selectedCategory == MusicSearchCategory.PLAYLISTS)
-        MusicSearchCategory.ALL else state.selectedCategory
+    val category = state.selectedCategory
+    val overview = category == MusicSearchCategory.ALL
     val showingPlaylists = category == MusicSearchCategory.PLAYLISTS
-    val showingArtists = category == MusicSearchCategory.ARTISTS
     val matchingLists = remember(playlists, state.query) {
         playlists.filter { it.name.contains(state.query.trim(), ignoreCase = true) }
     }
-    val artists = remember(state.tracks) {
-        state.tracks.filter { it.artist.isNotBlank() }.distinctBy { it.artist.lowercase() }
+    val entriesByCategory = remember(state.catalogEntries) {
+        state.catalogEntries.groupBy { it.searchCategory() }
     }
-    val visibleTracks = if (category == MusicSearchCategory.ALL) state.tracks.take(5) else state.tracks
-    val empty = when {
-        showingPlaylists -> matchingLists.isEmpty()
-        showingArtists -> artists.isEmpty()
-        else -> visibleTracks.isEmpty()
+    val visibleTracks = if (overview) state.tracks.take(5) else state.tracks
+    val visibleVideos = when {
+        selectingDjSong -> emptyList()
+        overview -> state.videos.take(3)
+        else -> state.videos
     }
+    val showLocal = showingPlaylists || overview && matchingLists.isNotEmpty()
+    val remoteEmpty = visibleTracks.isEmpty() && visibleVideos.isEmpty() && state.catalogEntries.isEmpty()
     val listState = rememberLazyListState()
-    LaunchedEffect(category, state.searchedQuery) { listState.scrollToItem(0) }
+    val scrollKey = "${category.name}:${state.query.trim()}"
+    var previousScrollKey by rememberSaveable { mutableStateOf(scrollKey) }
+    LaunchedEffect(scrollKey) {
+        if (scrollKey != previousScrollKey) {
+            listState.scrollToItem(0)
+            previousScrollKey = scrollKey
+        }
+    }
     Column(Modifier.fillMaxSize()) {
         if (selectingDjSong) {
             Text("Elige la primera canción del DJ", color = DiscoverAccent, fontFamily = ChatFont,
                 fontSize = 14.sp, modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp))
         }
-        DiscoverCategoryChips(category, showPlaylists = !selectingDjSong, onCategory = onCategory)
-        LazyColumn(state = listState, modifier = Modifier.fillMaxWidth().weight(1f),
+        DiscoverCategoryChips(category, songsOnly = selectingDjSong, onCategory = onCategory)
+        LazyColumn(state = listState, modifier = Modifier.fillMaxWidth().weight(1f).testTag("music_discover_results"),
             contentPadding = PaddingValues(top = 13.dp, bottom = 20.dp)) {
-            item("title") {
-                val heading = if (category == MusicSearchCategory.ALL) MusicSearchCategory.SONGS.label else category.label
-                DiscoverSectionHeader(heading,
-                    if (category == MusicSearchCategory.ALL && state.tracks.isNotEmpty()) "Ver todo" else null) {
-                    onCategory(MusicSearchCategory.SONGS)
+            if (showLocal) {
+                item("saved_lists_heading") {
+                    DiscoverSectionHeader("Mis listas", if (overview) "Ver todo" else null) {
+                        onCategory(MusicSearchCategory.PLAYLISTS)
+                    }
                 }
-                Spacer(Modifier.height(if (category == MusicSearchCategory.ALL) 8.dp else 12.dp))
+                if (matchingLists.isEmpty()) item("saved_lists_empty") {
+                    DiscoverSearchMessage("No hay listas guardadas que coincidan.")
+                }
+                items(if (overview) matchingLists.take(3) else matchingLists, key = { "saved:${it.id}" }) { playlist ->
+                    DiscoverEntity(playlist.name, "${playlist.songCount} canciones", playlist.coverUrl.orEmpty(),
+                        MusicSearchCategory.PLAYLISTS, Modifier.animateItem()) { onOpenPlaylist(playlist.id) }
+                }
             }
-            if (state.loading && !showingPlaylists) {
+            if (showingPlaylists) item("catalog_heading") { DiscoverSectionHeader("Del catálogo") }
+            if (visibleTracks.isNotEmpty()) {
+                item("songs_heading") {
+                    DiscoverSectionHeader("Canciones", if (overview) "Ver todo" else null) {
+                        onCategory(MusicSearchCategory.SONGS)
+                    }
+                }
+                items(visibleTracks, key = MusicTrack::id) { track -> renderTrack(track, Modifier.animateItem()) }
+            }
+            if (visibleVideos.isNotEmpty()) {
+                item("videos_heading") {
+                    DiscoverSectionHeader("Videos", if (overview) "Ver todo" else null) {
+                        onCategory(MusicSearchCategory.VIDEOS)
+                    }
+                }
+                items(visibleVideos, key = { "video:${it.id}" }) { track -> renderTrack(track, Modifier.animateItem()) }
+            }
+            entriesByCategory.forEach { (resultCategory, entries) ->
+                if (!showingPlaylists) item("heading:${resultCategory.name}") {
+                    DiscoverSectionHeader(resultCategory.label, if (overview) "Ver todo" else null) {
+                        onCategory(resultCategory)
+                    }
+                }
+                items(if (overview) entries.take(3) else entries, key = MusicMoodCollection::browseId) { entry ->
+                    DiscoverEntity(entry.title, entry.byline, entry.thumbnailUrl, resultCategory,
+                        Modifier.animateItem()) { onOpenCatalog(entry) }
+                }
+            }
+            if (state.loading) {
                 item("loading") {
                     LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 20.dp).height(2.dp).clip(CircleShape),
                         color = DiscoverAccent, trackColor = DiscoverOutline)
                 }
             }
-            when {
-                showingPlaylists -> items(matchingLists, key = { "playlist:${it.id}" }) { playlist ->
-                    DiscoverEntity(playlist.name, "${playlist.songCount} canciones", true, Modifier.animateItem()) { onOpenPlaylist(playlist.id) }
-                }
-                showingArtists -> items(artists, key = { "artist:${it.artist}" }) { track ->
-                    DiscoverEntity(track.artist, "Artista", false, Modifier.animateItem()) {
-                        onSearch(track.artist)
-                        onCategory(MusicSearchCategory.SONGS)
-                    }
-                }
-                else -> items(visibleTracks, key = MusicTrack::id) { track -> renderTrack(track, Modifier.animateItem()) }
-            }
-            if (state.error != null && !showingPlaylists) {
+            if (state.error != null) {
                 item("error") { DiscoverSearchMessage(state.error, "Reintentar", onRetry) }
-            } else if (empty && state.query.isNotBlank() && (showingPlaylists || !state.loading)) {
+            } else if (remoteEmpty && !state.loading && state.query.isNotBlank() &&
+                (showingPlaylists || !showLocal)) {
                 item("empty") {
-                    DiscoverSearchMessage(if (showingPlaylists) "No hay listas guardadas que coincidan." else "No encontramos resultados.")
+                    val message = when (category) {
+                        MusicSearchCategory.PLAYLISTS -> "No encontramos listas en el catálogo."
+                        MusicSearchCategory.VIDEOS -> "No encontramos videos musicales."
+                        else -> "No encontramos resultados."
+                    }
+                    DiscoverSearchMessage(message)
                 }
             }
-            if (!showingPlaylists && category != MusicSearchCategory.ALL && state.hasMore && !state.loading &&
+            if (!overview && state.hasMore && !state.loading &&
                 state.error == null && state.query.trim() == state.searchedQuery) {
-                item("more") { DiscoverSearchMessage("", "Cargar más canciones", onLoadMore) }
+                item("more") { DiscoverSearchMessage("", "Cargar más ${category.label.lowercase()}", onLoadMore) }
             }
         }
     }
@@ -478,11 +536,20 @@ private fun DiscoverResults(
 @Composable
 private fun DiscoverCategoryChips(
     selected: MusicSearchCategory,
-    showPlaylists: Boolean,
+    songsOnly: Boolean,
     onCategory: (MusicSearchCategory) -> Unit
 ) {
-    val categories = if (showPlaylists) SearchCategories else SearchCategories.filterNot { it.first == MusicSearchCategory.PLAYLISTS }
-    LazyRow(Modifier.fillMaxWidth().selectableGroup().padding(top = 13.dp),
+    val categories = if (songsOnly) SearchCategories.take(2) else SearchCategories
+    val listState = rememberLazyListState()
+    LaunchedEffect(selected) {
+        val index = categories.indexOfFirst { it.first == selected }
+        val layout = listState.layoutInfo
+        val visible = layout.visibleItemsInfo.any {
+            it.index == index && it.offset >= layout.viewportStartOffset && it.offset + it.size <= layout.viewportEndOffset
+        }
+        if (index >= 0 && !visible) listState.scrollToItem(index)
+    }
+    LazyRow(Modifier.fillMaxWidth().selectableGroup().padding(top = 13.dp).testTag("music_discover_categories"), state = listState,
         contentPadding = PaddingValues(start = 16.dp, end = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         items(categories, key = { it.first.name }) { (category, width) ->
@@ -503,18 +570,27 @@ private fun DiscoverCategoryChips(
 }
 
 @Composable
-private fun DiscoverEntity(title: String, subtitle: String, playlist: Boolean, modifier: Modifier, onClick: () -> Unit) {
-    Row(modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 8.dp),
+private fun DiscoverEntity(
+    title: String, subtitle: String, cover: String, category: MusicSearchCategory, modifier: Modifier, onClick: () -> Unit
+) {
+    val shape = if (category == MusicSearchCategory.ARTISTS) CircleShape else RoundedCornerShape(14.dp)
+    val icon = when (category) {
+        MusicSearchCategory.ARTISTS -> Icons.Outlined.Person
+        MusicSearchCategory.ALBUMS -> Icons.Default.Album
+        else -> Icons.AutoMirrored.Filled.QueueMusic
+    }
+    Row(modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick).padding(horizontal = 20.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(52.dp).background(DiscoverSurface, if (playlist) RoundedCornerShape(14.dp) else CircleShape),
+        Box(Modifier.size(52.dp).clip(shape).background(DiscoverSurface),
             contentAlignment = Alignment.Center) {
-            Icon(if (playlist) Icons.AutoMirrored.Filled.QueueMusic else Icons.Outlined.Person,
-                null, tint = DiscoverAccent, modifier = Modifier.size(24.dp))
+            Icon(icon, null, tint = DiscoverAccent, modifier = Modifier.size(24.dp))
+            if (cover.isNotBlank()) AsyncImage(cover, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
         }
         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(title, color = Color.White, fontFamily = ChatFont, fontSize = 16.sp,
                 fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(subtitle, color = DiscoverMuted, fontFamily = ChatFont, fontSize = 13.sp)
+            if (subtitle.isNotBlank()) Text(subtitle, color = DiscoverMuted, fontFamily = ChatFont,
+                fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
     }
 }

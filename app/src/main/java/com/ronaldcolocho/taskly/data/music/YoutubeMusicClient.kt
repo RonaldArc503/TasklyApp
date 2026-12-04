@@ -4,6 +4,8 @@ import com.ronaldcolocho.taskly.domain.model.MusicTrack
 import com.ronaldcolocho.taskly.domain.model.MusicRelease
 import com.ronaldcolocho.taskly.domain.model.MusicMoodCollection
 import com.ronaldcolocho.taskly.domain.model.MusicMoodOption
+import com.ronaldcolocho.taskly.domain.model.MusicMoodShelf
+import com.ronaldcolocho.taskly.domain.model.MusicSearchCategory
 import com.ronaldcolocho.taskly.domain.model.OnlineMusicSource
 import okhttp3.OkHttpClient
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -50,6 +52,32 @@ class YoutubeMusicClient(client: OkHttpClient) {
             extractor.initialPage
         } else extractor.getPage(page)
         return MusicSearchPage(tracksFrom(result.items.filterIsInstance<StreamInfoItem>()), result.nextPage?.takeIf { Page.isValid(it) })
+    }
+
+    internal fun searchCatalog(query: String, category: MusicSearchCategory, cursor: MusicCatalogCursor? = null): MusicCatalogSearchPage {
+        require(query.isNotBlank())
+        val filter = when (category) {
+            MusicSearchCategory.ALL -> null
+            MusicSearchCategory.VIDEOS -> "EgWKAQIQAWoKEAkQChAFEAMQBA%3D%3D"
+            MusicSearchCategory.ARTISTS -> "EgWKAQIgAWoKEAkQChAFEAMQBA%3D%3D"
+            MusicSearchCategory.ALBUMS -> "EgWKAQIYAWoKEAkQChAFEAMQBA%3D%3D"
+            MusicSearchCategory.PLAYLISTS -> "Eg-KAQwIABAAGAAgACgBMABqChAEEAUQAxAKEAk%3D"
+            MusicSearchCategory.SONGS -> error("Las canciones usan el extractor de búsqueda musical")
+        }
+        val payload = musicPayload(visitorData = cursor?.visitorData).apply {
+            if (cursor == null) {
+                addProperty("query", query.trim())
+                filter?.let { addProperty("params", it) }
+            } else {
+                addProperty("continuation", cursor.token)
+            }
+        }
+        return parseMusicCatalogSearch(musicRequest("search", payload, "Búsqueda musical"), category, cursor)
+    }
+
+    internal fun artist(artist: MusicMoodCollection): List<MusicMoodShelf> {
+        require(musicArtistBrowseId.matches(artist.browseId))
+        return parseMusicArtist(browse(artist.browseId), artist)
     }
 
     fun related(reference: String): List<MusicTrack> {

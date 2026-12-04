@@ -4,6 +4,7 @@ import com.ronaldcolocho.taskly.domain.model.OnlineMusicSource
 import com.ronaldcolocho.taskly.domain.model.MusicRelease
 import com.ronaldcolocho.taskly.domain.model.MusicMoodCollection
 import com.ronaldcolocho.taskly.domain.model.MusicMoodOption
+import com.ronaldcolocho.taskly.domain.model.MusicSearchCategory
 import com.ronaldcolocho.taskly.domain.model.MusicTrack
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -23,6 +24,20 @@ class OnlineMusicRepository @Inject constructor(private val http: OkHttpClient) 
     }
 
     fun search(query: String, page: Page? = null) = client.search(query, page)
+    internal fun searchCatalog(
+        query: String, category: MusicSearchCategory, cursor: MusicCatalogCursor? = null
+    ): MusicCatalogSearchPage {
+        val page = client.searchCatalog(query, category, cursor)
+        if (category != MusicSearchCategory.ALL || cursor != null || page.videos.isNotEmpty()) return page
+
+        // The mixed response can omit music videos even when the video filter has matches.
+        return try {
+            page.copy(videos = client.searchCatalog(query, MusicSearchCategory.VIDEOS).videos)
+        } catch (_: IOException) {
+            page
+        }
+    }
+    internal fun artist(artist: MusicMoodCollection) = client.artist(artist)
     fun related(reference: String) = client.related(reference)
     internal fun newReleases() = client.newReleases()
     internal fun releaseTracks(release: MusicRelease) = client.releaseTracks(release)

@@ -73,8 +73,8 @@ class MusicMiniPlayerDeviceTest {
                                     playlistButton = { MusicPlayerAddToPlaylist(song, actions, Color.White) },
                                     onPlayPause = { playing = !playing },
                                     onClick = { events += "open" },
-                                    onSwipeLeft = { events += "previous" },
-                                    onSwipeRight = { events += "next" }
+                                    onPreviousTrack = { events += "previous" },
+                                    onNextTrack = { events += "next" }
                                 )
                             }
                         }) { padding -> Box(Modifier.fillMaxSize().padding(padding)) }
@@ -103,7 +103,7 @@ class MusicMiniPlayerDeviceTest {
                 player.performTouchInput { click() }
                 player.performTouchInput { swipeLeft() }
                 player.performTouchInput { swipeRight() }
-                compose.runOnIdle { assertEquals(listOf("open", "previous", "next"), events) }
+                compose.runOnIdle { assertEquals(listOf("open", "next", "previous"), events) }
             } finally {
                 scenario.onActivity { favorites.viewModelScope.cancel() }
             }

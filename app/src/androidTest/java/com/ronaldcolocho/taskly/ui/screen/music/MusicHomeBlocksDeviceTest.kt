@@ -45,9 +45,16 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import coil.ImageLoader
+import coil.decode.DataSource
+import coil.disk.DiskCache
+import coil.request.CachePolicy
+import coil.request.ImageRequest
+import coil.request.SuccessResult
 import com.google.firebase.auth.FirebaseAuth
 import com.ronaldcolocho.taskly.MainActivity
 import com.ronaldcolocho.taskly.audio.AudioPlayerController
+import com.ronaldcolocho.taskly.di.CoilModule
 import com.ronaldcolocho.taskly.di.MediaEntryPoint
 import com.ronaldcolocho.taskly.domain.model.MusicPlaylist
 import com.ronaldcolocho.taskly.domain.model.MusicTrack
@@ -57,6 +64,14 @@ import com.ronaldcolocho.taskly.ui.theme.MareaOnSurfaceDark
 import com.ronaldcolocho.taskly.ui.theme.MareaSecondaryDark
 import com.ronaldcolocho.taskly.ui.theme.TasklyTheme
 import dagger.hilt.android.EntryPointAccessors
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.runBlocking
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -68,6 +83,39 @@ import java.io.File
 @RunWith(AndroidJUnit4::class)
 class MusicHomeBlocksDeviceTest {
     @get:Rule val compose = createEmptyComposeRule()
+
+    @Test fun playlistArtworkUsesDiskWhenTheImageWouldNormallyBeRevalidated() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val directory = File(context.cacheDir, "playlist-artwork-${System.nanoTime()}")
+        val image = ByteArrayOutputStream().use { output ->
+            val bitmap = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)
+            bitmap.recycle()
+            output.toByteArray()
+        }
+        val requests = AtomicInteger()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            requests.incrementAndGet()
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                .code(200).message("OK").header("Cache-Control", "no-cache")
+                .body(image.toResponseBody("image/png".toMediaType())).build()
+        }.build()
+        val diskCache = DiskCache.Builder().directory(directory).build()
+        val baseLoader = ImageLoader.Builder(context).okHttpClient(client).diskCache(diskCache).build()
+        val artworkLoader = CoilModule.providePlaylistArtworkImageLoader(baseLoader)
+        val request = ImageRequest.Builder(context).data("https://example.invalid/playlist.png")
+            .size(16).memoryCachePolicy(CachePolicy.DISABLED).build()
+        try {
+            assertEquals(DataSource.NETWORK, (artworkLoader.execute(request) as SuccessResult).dataSource)
+            assertEquals(DataSource.DISK, (artworkLoader.execute(request) as SuccessResult).dataSource)
+            assertEquals(1, requests.get())
+        } finally {
+            artworkLoader.shutdown()
+            baseLoader.shutdown()
+            diskCache.clear()
+            directory.deleteRecursively()
+        }
+    }
 
     @Composable
     private fun CatalogHome(controller: AudioPlayerController, onOpenPlayer: (String) -> Unit = {}) {

@@ -799,10 +799,8 @@ internal fun MusicScreen(
                         ) {
                             row.forEach { playlist ->
                                 key(playlist.id) {
-                                    val collage = key(playlist) {
-                                        val flow = remember(viewModel) { viewModel.playlistCollage(playlist) }
-                                        flow.collectAsStateWithLifecycle(initialValue = emptyList()).value
-                                    }
+                                    val flow = remember(viewModel, playlist) { viewModel.playlistCollage(playlist) }
+                                    val collage = flow.collectAsStateWithLifecycle(initialValue = emptyList()).value
                                     PlaylistGridCard(
                                         playlist = playlist,
                                         collage = collage,

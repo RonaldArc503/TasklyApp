@@ -97,6 +97,7 @@ private fun gradient(colors: Pair<Long, Long>) = Brush.linearGradient(listOf(Col
 internal fun MusicDiscoverTab(
     state: MusicDiscoverState,
     playlists: List<MusicPlaylist>,
+    selectingDjSong: Boolean,
     snackbar: SnackbarHostState,
     onBack: () -> Unit,
     onQueryChange: (String) -> Unit,
@@ -123,7 +124,7 @@ internal fun MusicDiscoverTab(
     val closeResults = {
         focus.clearFocus()
         keyboard?.hide()
-        onQueryChange("")
+        if (selectingDjSong) onBack() else onQueryChange("")
     }
 
     Scaffold(snackbarHost = { SnackbarHost(snackbar) }, containerColor = Color.Transparent) { padding ->
@@ -162,16 +163,18 @@ internal fun MusicDiscoverTab(
                     exit = shrinkHorizontally(tween(180)) + fadeOut(tween(120))
                 ) {
                     IconButton(onClick = closeResults, modifier = Modifier.padding(end = 2.dp).size(48.dp)) {
-                        DiscoverBackIcon("Volver a Descubrir")
+                        DiscoverBackIcon(if (selectingDjSong) "Volver a Inicio de Música" else "Volver a Descubrir")
                     }
                 }
-                DiscoverTabSearchBar(state.query, onQueryChange, onVoiceSearch,
+                val placeholder = if (selectingDjSong) "Canciones, artistas..." else "Canciones, artistas, listas..."
+                DiscoverTabSearchBar(state.query, placeholder, onQueryChange, onVoiceSearch,
                     { focus.clearFocus(); keyboard?.hide() }, Modifier.weight(1f))
             }
 
             Crossfade(showingResults, modifier = Modifier.weight(1f), animationSpec = tween(180), label = "discoverContent") { results ->
                 if (results) {
-                    DiscoverResults(state, playlists, onCategory, onSearch, onLoadMore, onRetry, onOpenPlaylist, renderTrack)
+                    DiscoverResults(state, playlists, selectingDjSong, onCategory, onSearch, onLoadMore, onRetry,
+                        onOpenPlaylist, renderTrack)
                 } else {
                     LazyColumn(state = homeScroll, contentPadding = PaddingValues(top = 21.dp, bottom = 20.dp)) {
                         item("genres") { DiscoverGenres(onSearch) }
@@ -208,6 +211,7 @@ private fun DiscoverBackIcon(label: String) {
 @Composable
 private fun DiscoverTabSearchBar(
     query: String,
+    placeholder: String,
     onQueryChange: (String) -> Unit,
     onVoiceSearch: () -> Unit,
     onSubmit: () -> Unit,
@@ -235,7 +239,7 @@ private fun DiscoverTabSearchBar(
             decorationBox = { field ->
                 Box(contentAlignment = Alignment.CenterStart) {
                     if (query.isEmpty()) {
-                        Text("Canciones, artistas, listas...", color = DiscoverMuted, fontFamily = ChatFont,
+                        Text(placeholder, color = DiscoverMuted, fontFamily = ChatFont,
                             fontSize = 16.sp, lineHeight = 20.sp, letterSpacing = (-0.25).sp,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
@@ -396,6 +400,7 @@ private fun DiscoverNoteMark(modifier: Modifier) {
 private fun DiscoverResults(
     state: MusicDiscoverState,
     playlists: List<MusicPlaylist>,
+    selectingDjSong: Boolean,
     onCategory: (MusicSearchCategory) -> Unit,
     onSearch: (String) -> Unit,
     onLoadMore: () -> Unit,
@@ -403,7 +408,8 @@ private fun DiscoverResults(
     onOpenPlaylist: (String) -> Unit,
     renderTrack: @Composable (MusicTrack, Modifier) -> Unit
 ) {
-    val category = state.selectedCategory
+    val category = if (selectingDjSong && state.selectedCategory == MusicSearchCategory.PLAYLISTS)
+        MusicSearchCategory.ALL else state.selectedCategory
     val showingPlaylists = category == MusicSearchCategory.PLAYLISTS
     val showingArtists = category == MusicSearchCategory.ARTISTS
     val matchingLists = remember(playlists, state.query) {
@@ -421,7 +427,11 @@ private fun DiscoverResults(
     val listState = rememberLazyListState()
     LaunchedEffect(category, state.searchedQuery) { listState.scrollToItem(0) }
     Column(Modifier.fillMaxSize()) {
-        DiscoverCategoryChips(category, onCategory)
+        if (selectingDjSong) {
+            Text("Elige la primera canción del DJ", color = DiscoverAccent, fontFamily = ChatFont,
+                fontSize = 14.sp, modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp))
+        }
+        DiscoverCategoryChips(category, showPlaylists = !selectingDjSong, onCategory = onCategory)
         LazyColumn(state = listState, modifier = Modifier.fillMaxWidth().weight(1f),
             contentPadding = PaddingValues(top = 13.dp, bottom = 20.dp)) {
             item("title") {
@@ -466,11 +476,16 @@ private fun DiscoverResults(
 }
 
 @Composable
-private fun DiscoverCategoryChips(selected: MusicSearchCategory, onCategory: (MusicSearchCategory) -> Unit) {
+private fun DiscoverCategoryChips(
+    selected: MusicSearchCategory,
+    showPlaylists: Boolean,
+    onCategory: (MusicSearchCategory) -> Unit
+) {
+    val categories = if (showPlaylists) SearchCategories else SearchCategories.filterNot { it.first == MusicSearchCategory.PLAYLISTS }
     LazyRow(Modifier.fillMaxWidth().selectableGroup().padding(top = 13.dp),
         contentPadding = PaddingValues(start = 16.dp, end = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(SearchCategories, key = { it.first.name }) { (category, width) ->
+        items(categories, key = { it.first.name }) { (category, width) ->
             val active = category == selected
             Box(
                 Modifier.widthIn(min = width).heightIn(min = 41.dp).clip(CircleShape)

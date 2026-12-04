@@ -88,6 +88,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -1298,16 +1299,16 @@ internal fun MareaFloatingMiniPlayer(
     playlistButton : @Composable () -> Unit,
     onPlayPause  : () -> Unit,
     onClick      : () -> Unit,
-    onSwipeLeft  : () -> Unit = {},
-    onSwipeRight : () -> Unit = {}
+    onPreviousTrack : () -> Unit,
+    onNextTrack     : () -> Unit
 ) {
     val containerBg = if (darkTheme) Color(0xFF203C53) else Color(0xFFEAF0F6)
     val containerBorder = if (darkTheme) Color(0xFF436078) else Color(0xFFCCD9E5)
     val progressColor = if (darkTheme) Color(0xFFECA6E5) else Color(0xFF9B4B95)
     val shape = RoundedCornerShape(percent = 50)
 
-    val currentOnSwipeLeft by rememberUpdatedState(onSwipeLeft)
-    val currentOnSwipeRight by rememberUpdatedState(onSwipeRight)
+    val currentOnPreviousTrack by rememberUpdatedState(onPreviousTrack)
+    val currentOnNextTrack by rememberUpdatedState(onNextTrack)
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val dragOffsetX = remember { Animatable(0f) }
@@ -1322,7 +1323,8 @@ internal fun MareaFloatingMiniPlayer(
         // Indicador estático detrás de la píldora que se revela al deslizar
         val dragVal = dragOffsetX.value
         if (abs(dragVal) > 12f) {
-            val isNext = dragVal > 0f
+            val isPrevious = dragVal > 0f
+            val hintColor = if (isPrevious) peach else lilac
             val hintAlpha = ((abs(dragVal) - 12f) / (thresholdPx - 12f)).coerceIn(0f, 1f)
             val reached = abs(dragVal) >= thresholdPx
 
@@ -1330,7 +1332,7 @@ internal fun MareaFloatingMiniPlayer(
                 modifier = Modifier
                     .matchParentSize()
                     .padding(horizontal = 18.dp),
-                contentAlignment = if (isNext) Alignment.CenterStart else Alignment.CenterEnd
+                contentAlignment = if (isPrevious) AbsoluteAlignment.CenterLeft else AbsoluteAlignment.CenterRight
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1343,36 +1345,28 @@ internal fun MareaFloatingMiniPlayer(
                             scaleY = scale
                         }
                 ) {
-                    if (isNext) {
-                        Icon(
-                            imageVector = Icons.Default.SkipNext,
-                            contentDescription = null,
-                            tint = lilac,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = "Siguiente",
-                            style = androidx.compose.ui.text.TextStyle(
-                                fontFamily = BricolageGrotesque,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.sp
-                            ),
-                            color = lilac
-                        )
-                    } else {
-                        Text(
-                            text = "Anterior",
-                            style = androidx.compose.ui.text.TextStyle(
-                                fontFamily = BricolageGrotesque,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.sp
-                            ),
-                            color = peach
-                        )
+                    if (isPrevious) {
                         Icon(
                             imageVector = Icons.Default.SkipPrevious,
                             contentDescription = null,
-                            tint = peach,
+                            tint = hintColor,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Text(
+                        text = if (isPrevious) "Anterior" else "Siguiente",
+                        style = androidx.compose.ui.text.TextStyle(
+                            fontFamily = BricolageGrotesque,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp
+                        ),
+                        color = hintColor
+                    )
+                    if (!isPrevious) {
+                        Icon(
+                            imageVector = Icons.Default.SkipNext,
+                            contentDescription = null,
+                            tint = hintColor,
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -1413,10 +1407,10 @@ internal fun MareaFloatingMiniPlayer(
                             val currentTotal = totalX
                             if (currentTotal < -thresholdPx) {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                currentOnSwipeLeft()
+                                currentOnNextTrack()
                             } else if (currentTotal > thresholdPx) {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                currentOnSwipeRight()
+                                currentOnPreviousTrack()
                             }
                             scope.launch {
                                 dragOffsetX.animateTo(0f, spring(Spring.DampingRatioMediumBouncy))

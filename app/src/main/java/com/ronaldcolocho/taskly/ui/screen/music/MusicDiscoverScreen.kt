@@ -47,6 +47,7 @@ import com.ronaldcolocho.taskly.domain.model.MediaDownloadState
 import com.ronaldcolocho.taskly.domain.model.MusicTrack
 import com.ronaldcolocho.taskly.ui.theme.BricolageGrotesque
 import com.ronaldcolocho.taskly.ui.theme.ChatFont
+import kotlinx.coroutines.isActive
 
 private val DiscoverBg = Color(0xFF0C0F1D)
 private val DiscoverPillBg = Color(0xFF16192E)
@@ -119,9 +120,10 @@ internal fun MusicDiscoverScreen(
     val snackbar = remember { SnackbarHostState() }
     val keyboard = LocalSoftwareKeyboardController.current
     val search = { keyboard?.hide(); viewModel.search() }
-    val redesigned = !queuePicker && onDjSong == null
+    val usesDiscoverTab = !queuePicker
+    val selectingDjSong = onDjSong != null
     val runSearch: (String) -> Unit = { query ->
-        if (redesigned) viewModel.searchLive(query, immediately = true) else viewModel.searchDirect(query)
+        if (usesDiscoverTab) viewModel.searchLive(query, immediately = true) else viewModel.searchDirect(query)
     }
 
     val voiceLauncher = rememberLauncherForActivityResult(
@@ -150,10 +152,6 @@ internal fun MusicDiscoverScreen(
     LaunchedEffect(state.feedback) {
         state.feedback?.let { snackbar.showSnackbar(it); viewModel.clearFeedback() }
     }
-    LaunchedEffect(djQuery) {
-        if (djQuery?.isNotBlank() == true && state.searchedQuery != djQuery) viewModel.searchDirect(djQuery)
-    }
-
     val renderTrack: @Composable (MusicTrack, Modifier) -> Unit = { track, modifier ->
         val isPlayingTrack = player.currentTrack?.id == track.id
         MusicDiscoverRow(
@@ -171,7 +169,9 @@ internal fun MusicDiscoverScreen(
                     controller.addToQueueEnd(track.toAudioTrack())
                     viewModel.feedback("Agregada al final de la cola")
                 } else if (onDjSong != null) {
-                    val stationResults = if (!djQuery.isNullOrBlank() && state.searchedQuery == djQuery) state.tracks else emptyList()
+                    val stationResults = if (!djQuery.isNullOrBlank() &&
+                        state.query.trim() == djQuery && state.searchedQuery == djQuery
+                    ) state.tracks else emptyList()
                     onDjSong(track, stationResults)
                 } else if (isPlayingTrack) controller.toggleCurrent()
                 else playTracks(controller, state.tracks, track)
@@ -188,22 +188,30 @@ internal fun MusicDiscoverScreen(
             },
             onDownload = { viewModel.download(track) },
             modifier = modifier,
-            redesigned = redesigned
+            redesigned = usesDiscoverTab
         )
     }
 
-    if (redesigned) {
-        LaunchedEffect(viewModel) {
+    if (usesDiscoverTab) {
+        val screenScope = rememberCoroutineScope()
+        LaunchedEffect(viewModel, djQuery, selectingDjSong) {
             val restored = viewModel.state.value
-            if (restored.selectedCategory == MusicSearchCategory.ALBUMS) viewModel.selectCategory(MusicSearchCategory.ALL)
-            if (restored.query.isNotBlank() && restored.searchedQuery != restored.query.trim() && restored.error == null) {
+            if (restored.selectedCategory == MusicSearchCategory.ALBUMS ||
+                (selectingDjSong && restored.selectedCategory == MusicSearchCategory.PLAYLISTS)
+            ) {
+                viewModel.selectCategory(MusicSearchCategory.ALL)
+            }
+            if (!djQuery.isNullOrBlank() && (restored.query.trim() != djQuery || restored.searchedQuery != djQuery)) {
+                viewModel.searchDirect(djQuery)
+            } else if (restored.query.isNotBlank() && restored.searchedQuery != restored.query.trim() && restored.error == null) {
                 viewModel.searchLive(restored.query)
             }
         }
         val playlists by viewModel.discoverPlaylists.collectAsStateWithLifecycle()
         MusicDiscoverTab(
             state = state,
-            playlists = if (onOpenPlaylist == null) emptyList() else playlists,
+            playlists = if (selectingDjSong || onOpenPlaylist == null) emptyList() else playlists,
+            selectingDjSong = selectingDjSong,
             snackbar = snackbar,
             onBack = onBack,
             onQueryChange = { viewModel.searchLive(it) },
@@ -223,8 +231,13 @@ internal fun MusicDiscoverScreen(
                     val song = tracks.firstOrNull {
                         it.name.equals(card.title, ignoreCase = true) && it.artist.equals(card.artist, ignoreCase = true)
                     }
-                    if (song != null) playTracks(controller, tracks, song)
-                    else viewModel.feedback("No se encontró ${card.title} para reproducir.")
+                    if (song == null) {
+                        viewModel.feedback("No se encontró ${card.title} para reproducir.")
+                    } else if (onDjSong == null) {
+                        playTracks(controller, tracks, song)
+                    } else if (screenScope.isActive) {
+                        onDjSong(song, emptyList())
+                    }
                 }
             },
             renderTrack = renderTrack
@@ -275,11 +288,7 @@ internal fun MusicDiscoverScreen(
                         }
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = when {
-                                queuePicker -> "Añadir canciones"
-                                onDjSong != null -> "Música para el DJ"
-                                else -> "Descubrir"
-                            },
+                            text = "Añadir canciones",
                             fontFamily = BricolageGrotesque,
                             fontWeight = FontWeight.Bold,
                             fontSize = 28.sp,
@@ -471,9 +480,8 @@ internal fun MusicDiscoverScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        IconButton(onClick = { if (onDjSong != null) onBack() else viewModel.clearSearch() }) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack,
-                                if (onDjSong != null) "Volver a Inicio de Música" else "Volver a Descubrir", tint = Color.White)
+                        IconButton(onClick = viewModel::clearSearch) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, "Volver a Descubrir", tint = Color.White)
                         }
                         DiscoverSearchBar(
                             query = state.query,
@@ -486,10 +494,6 @@ internal fun MusicDiscoverScreen(
                 }
 
                 item {
-                    if (onDjSong != null) {
-                        Text("Elige la primera canción del DJ", color = MusicHomeAccent,
-                            modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 8.dp))
-                    }
                     CategoryFilterChips(
                         selected = legacyCategory,
                         onSelect = viewModel::selectCategory

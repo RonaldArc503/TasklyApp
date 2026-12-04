@@ -11,7 +11,7 @@ interface IMusicRepository {
     fun observeMostPlayed(): Flow<List<MusicTrack>>
     suspend fun recordPlayback(track: MusicTrack)
     fun observePlaylists(userId: String): Flow<List<MusicPlaylist>>
-    suspend fun loadPlaylistCollage(userId: String, playlistId: String): List<String>
+    suspend fun loadPlaylistCollage(userId: String, playlist: MusicPlaylist): List<String>
     fun observePlaylistTracks(userId: String, playlistId: String): Flow<List<MusicTrack>>
     fun observePlaylistContainsTrack(userId: String, playlistId: String, trackId: String): Flow<Boolean>
     suspend fun downloadedAudioTracks(): List<MusicTrack>

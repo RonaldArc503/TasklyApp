@@ -64,7 +64,7 @@ import java.nio.ByteOrder
 class MusicPlaylistRepositoryDeviceTest {
     @get:Rule val compose = createEmptyComposeRule()
 
-    @Test fun collageSkipsDuplicateCoversAndUpdatesWhenTracksChange() = runBlocking {
+    @Test fun collageKeepsItsCoversOfflineAndReplacesOnlyMissingArtwork() = runBlocking {
         withTimeout(60_000) {
             val context = InstrumentationRegistry.getInstrumentation().targetContext
             val host = InstrumentationRegistry.getArguments().getString("musicEmulatorHost") ?: "10.0.2.2"
@@ -77,7 +77,8 @@ class MusicPlaylistRepositoryDeviceTest {
                 val auth = FirebaseAuth.getInstance(app).apply { useEmulator(host, 9098) }
                 val uid = auth.signInAnonymously().await().user!!.uid
                 val db = FirebaseFirestore.getInstance(app).apply { useEmulator(host, 8088) }
-                val repository = MusicRepositoryImpl(context, db, MusicPlaylistDownloadsTest.FakeCache(context))
+                val cache = MusicPlaylistDownloadsTest.FakeCache(context)
+                val repository = MusicRepositoryImpl(context, db, cache)
                 val id = repository.createPlaylist(uid, "Collage de prueba").getOrThrow()
                 val viewModel = withContext(Dispatchers.Main.immediate) {
                     MusicViewModel(repository, GetCurrentUserIdUseCase(ProfileRepositoryImpl(auth, db)))
@@ -89,16 +90,33 @@ class MusicPlaylistRepositoryDeviceTest {
                     MusicTrack("collage-$index", "https://example.invalid/track-$index", "Tema $index", thumbnailUrl = cover)
                 }
                 for (track in tracks.dropLast(1)) repository.addTrackToPlaylist(uid, id, track).getOrThrow()
+                suspend fun playlistWithTrackCount(count: Int) = repository.observePlaylists(uid).first { lists ->
+                    lists.any { it.id == id && it.songCount == count }
+                }.single { it.id == id }
                 suspend fun collageWithTrackCount(count: Int): List<String> {
-                    val playlist = repository.observePlaylists(uid).first { lists ->
-                        lists.any { it.id == id && it.songCount == count }
-                    }.single { it.id == id }
+                    val playlist = playlistWithTrackCount(count)
                     return withContext(Dispatchers.Main.immediate) { viewModel.playlistCollage(playlist).first() }
                 }
                 assertTrue(collageWithTrackCount(5).isEmpty())
                 repository.addTrackToPlaylist(uid, id, tracks.last()).getOrThrow()
                 assertEquals(covers, collageWithTrackCount(6))
+
+                val cachedPlaylist = playlistWithTrackCount(6)
+                db.disableNetwork().await()
+                try {
+                    val reopenedRepository = MusicRepositoryImpl(context, db, cache)
+                    assertEquals(covers, reopenedRepository.loadPlaylistCollage(uid, cachedPlaylist))
+                } finally {
+                    db.enableNetwork().await()
+                }
+
+                val newCover = "https://example.invalid/cover-0.png"
+                val extra = tracks.last().copy(id = "collage-extra", thumbnailUrl = newCover)
+                repository.addTrackToPlaylist(uid, id, extra).getOrThrow()
+                assertEquals(covers, collageWithTrackCount(7))
                 repository.removeTrackFromPlaylist(uid, id, tracks.last().id).getOrThrow()
+                assertEquals(covers.take(3) + newCover, collageWithTrackCount(6))
+                repository.removeTrackFromPlaylist(uid, id, extra.id).getOrThrow()
                 assertTrue(collageWithTrackCount(5).isEmpty())
             } finally {
                 withContext(NonCancellable + Dispatchers.Main.immediate) { viewModels.clear() }

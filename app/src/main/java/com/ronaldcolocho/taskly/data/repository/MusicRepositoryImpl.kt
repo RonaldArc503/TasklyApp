@@ -7,7 +7,11 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.MetadataChanges
 import com.google.firebase.firestore.Source
 import com.ronaldcolocho.taskly.domain.model.MusicPlaylist
+import com.ronaldcolocho.taskly.domain.model.MusicPlaylistCoverColor
+import com.ronaldcolocho.taskly.domain.model.MUSIC_PLAYLIST_COLLAGE_SIZE
+import com.ronaldcolocho.taskly.domain.model.MUSIC_PLAYLIST_NAME_LIMIT
 import com.ronaldcolocho.taskly.domain.model.MusicTrack
+import com.ronaldcolocho.taskly.domain.model.YOUTUBE_PLAYLIST_COPY_PREFIX
 import com.ronaldcolocho.taskly.domain.repository.IMusicRepository
 import com.ronaldcolocho.taskly.domain.repository.IMediaCacheRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -103,9 +107,9 @@ class MusicRepositoryImpl @Inject constructor(
                 if (error != null) {
                     close(error)
                 } else {
-                    trySend(snapshot?.documents.orEmpty().map { document ->
-                        document.toMusicPlaylist()
-                    })
+                    trySend(snapshot?.documents.orEmpty().filterNot { document ->
+                        document.id.startsWith(YOUTUBE_PLAYLIST_COPY_PREFIX) && document.getBoolean("copyInProgress") == true
+                    }.map { it.toMusicPlaylist() })
                 }
             }
         awaitClose { listener.remove() }
@@ -120,11 +124,26 @@ class MusicRepositoryImpl @Inject constructor(
         val listener = playlists(list.sharedOwnerId).document(list.sharedPlaylistId).addSnapshotListener { snapshot, error ->
             if (error != null) close(error)
             else trySend(snapshot?.takeIf { it.exists() }?.toMusicPlaylist()?.let { source ->
-                list.copy(name = source.name, coverUrl = source.coverUrl, songCount = source.songCount,
+                list.copy(name = source.name, coverUrl = source.coverUrl, coverColor = source.coverColor, songCount = source.songCount,
                     updatedAt = maxOf(list.updatedAt, source.updatedAt))
             } ?: list)
         }
         awaitClose { listener.remove() }
+    }
+
+    override suspend fun loadPlaylistCollage(userId: String, playlistId: String): List<String> {
+        val thumbnails = playlists(userId).document(playlistId).collection("tracks").orderBy("thumbnailUrl")
+        val covers = linkedSetOf<String>()
+        var previousUrl = ""
+        while (covers.size < MUSIC_PLAYLIST_COLLAGE_SIZE) {
+            // A value cursor skips other tracks that have the same artwork.
+            val document = thumbnails.startAfter(previousUrl).limit(1).get(Source.SERVER).await()
+                .documents.firstOrNull()
+            val url = document?.get("thumbnailUrl") as? String ?: break
+            previousUrl = url
+            if (url.isNotBlank()) covers.add(url.trim())
+        }
+        return if (covers.size == MUSIC_PLAYLIST_COLLAGE_SIZE) covers.toList() else emptyList()
     }
 
     override fun observePlaylistTracks(userId: String, playlistId: String): Flow<List<MusicTrack>> = callbackFlow {
@@ -175,20 +194,32 @@ class MusicRepositoryImpl @Inject constructor(
         )
     }
 
-    override suspend fun createPlaylist(userId: String, name: String): Result<String> = runCatching {
+    override suspend fun createPlaylist(
+        userId: String, name: String, coverColor: MusicPlaylistCoverColor?, track: MusicTrack?
+    ): Result<String> = runCatching {
         require(name.isNotBlank()) { "Escribe un nombre para la lista." }
+        require(coverColor == null || name.trim().length <= MUSIC_PLAYLIST_NAME_LIMIT) {
+            "El nombre debe tener hasta $MUSIC_PLAYLIST_NAME_LIMIT caracteres."
+        }
+        require(track == null || (track.id.isNotBlank() && track.url.isNotBlank())) { "Audio no válido." }
         val now = System.currentTimeMillis()
         val document = playlists(userId).document()
-        document.set(
-            mapOf(
+        val metadata = buildMap {
+            putAll(mapOf(
                 "userId" to userId,
                 "name" to name.trim(),
                 "createdAt" to now,
                 "updatedAt" to now,
                 "coverUrl" to "",
-                "songCount" to 0
-            )
-        ).await()
+                "songCount" to if (track == null) 0 else 1
+            ))
+            coverColor?.let { put("coverColor", it.name) }
+        }
+        if (track == null) document.set(metadata).await()
+        else firestore.batch()
+            .set(document, metadata)
+            .set(document.collection("tracks").document(trackDocumentId(track.id)), track.toMap(now, now))
+            .commit().await()
         document.id
     }
 
@@ -302,19 +333,6 @@ class MusicRepositoryImpl @Inject constructor(
         addedAt = getLong("addedAt") ?: 0L,
         position = getLong("position") ?: (getLong("addedAt") ?: 0L),
         artist = getString("artist").orEmpty(), sourceChannel = getString("sourceChannel").orEmpty()
-    )
-
-    private fun MusicTrack.toMap(addedAt: Long, position: Long) = mapOf(
-        "mediaId" to id,
-        "url" to url,
-        "name" to name,
-        "sourceMessageId" to sourceMessageId,
-        "durationSeconds" to durationSeconds,
-        "thumbnailUrl" to thumbnailUrl,
-        "artist" to artist,
-        "sourceChannel" to sourceChannel,
-        "addedAt" to addedAt
-        , "position" to position
     )
 
     /** Copies, but never deletes, tracks written by older builds under tracks/taskly/{uid}. */

@@ -39,7 +39,10 @@ object AudioSessionCodec {
                 AudioTrack(string("id"), string("url"), string("name"), string("msgId"),
                     item.get("durationSeconds")?.asInt?.coerceAtLeast(0) ?: 0,
                     string("thumbnailUrl"), string("playlistId").ifBlank { null }, string("artist"),
-                    item.get("relatedAutoplay")?.asBoolean ?: false, string("sourceChannel"))
+                    item.get("relatedAutoplay")?.asBoolean ?: false, string("sourceChannel"),
+                    item.get("musicContent")?.asBoolean ?: (string("playlistId").isNotBlank() ||
+                        com.ronaldcolocho.taskly.domain.model.OnlineMusicSource.youtubeId(string("url")) != null),
+                    string("djThemeKey"))
                     .takeIf { it.id.isNotBlank() && it.url.isNotBlank() }
             }.getOrNull()
         }.distinctBy { it.id }

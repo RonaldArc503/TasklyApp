@@ -18,10 +18,10 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.material.icons.filled.SkipNext
@@ -55,7 +55,6 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
@@ -74,6 +73,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -172,21 +172,63 @@ fun MareaPlaylistScreen(
     val tracks by viewModel.tracks.collectAsStateWithLifecycle()
     val downloadedTracks by viewModel.downloadedTracks.collectAsStateWithLifecycle()
     val error by viewModel.error.collectAsStateWithLifecycle()
-    val playerState by audioController.state.collectAsStateWithLifecycle()
-    val library by libraryViewModel.library.collectAsStateWithLifecycle()
-    val libraryError by libraryViewModel.error.collectAsStateWithLifecycle()
     val playlist by viewModel.selectedPlaylist.collectAsStateWithLifecycle()
     val saved by viewModel.saved.collectAsStateWithLifecycle()
     val saving by viewModel.saving.collectAsStateWithLifecycle()
     val savedNotice by viewModel.notice.collectAsStateWithLifecycle()
+    MareaPlaylistContent(audioController, onNavigateBack, onOpenPlayer,
+        playlistId = viewModel.selectedPlaylistId, playlist = playlist, tracks = tracks, error = error,
+        onClearError = viewModel::clearError, downloadedTracks = downloadedTracks,
+        savedNotice = savedNotice, clearNotice = viewModel::clearNotice,
+        onLoadDownloaded = viewModel::loadDownloadedTracks, onAddTrack = viewModel::addTrack,
+        onRemoveTrack = viewModel::removeTrack,
+        shareAction = if (playlist?.sharedOwnerId?.isNotBlank() == true && !saved) {
+            MareaPlaylistAction(if (saving) "Guardando…" else "Guardar en mi biblioteca", !saving, viewModel::saveShared)
+        } else null,
+        libraryViewModel = libraryViewModel, trackActions = trackActions, playlistActions = playlistActions)
+}
+
+internal data class MareaPlaylistAction(val label: String, val enabled: Boolean, val onClick: () -> Unit)
+
+@Composable
+internal fun MareaPlaylistContent(
+    audioController: AudioPlayerController,
+    onNavigateBack: () -> Unit,
+    onOpenPlayer: (String) -> Unit,
+    playlistId: String,
+    playlist: MusicPlaylist?,
+    tracks: List<MusicTrack>,
+    error: String?,
+    onClearError: () -> Unit,
+    downloadedTracks: List<MusicTrack> = emptyList(),
+    savedNotice: String? = null,
+    clearNotice: () -> Unit = {},
+    onLoadDownloaded: (() -> Unit)? = null,
+    onAddTrack: (MusicTrack) -> Unit = {},
+    onRemoveTrack: (MusicTrack) -> Unit = {},
+    shareAction: MareaPlaylistAction? = null,
+    copyAction: MareaPlaylistAction? = null,
+    catalogOriginal: Boolean = false,
+    album: Boolean = false,
+    catalogByline: String = "",
+    loading: Boolean = false,
+    onRetry: (() -> Unit)? = null,
+    libraryViewModel: MusicLibraryViewModel = androidx.hilt.navigation.compose.hiltViewModel(),
+    trackActions: MusicTrackActionsViewModel = androidx.hilt.navigation.compose.hiltViewModel(),
+    playlistActions: MusicPlaylistActionsViewModel = androidx.hilt.navigation.compose.hiltViewModel()
+) {
+    val playerState by audioController.state.collectAsStateWithLifecycle()
+    val library by libraryViewModel.library.collectAsStateWithLifecycle()
+    val libraryError by libraryViewModel.error.collectAsStateWithLifecycle()
+    val editable = !catalogOriginal && playlist?.editable == true
     val downloadStates by trackActions.downloadStates.collectAsStateWithLifecycle()
     val actionNotice by playlistActions.notice.collectAsStateWithLifecycle()
     var selectedTrack by remember { mutableStateOf<MusicTrack?>(null) }
-    AddMusicToPlaylistDialog(selectedTrack, trackActions) { selectedTrack = null }
+    MusicPlaylistPickerSheet(selectedTrack, trackActions) { selectedTrack = null }
     MusicActionNotice(actionNotice, playlistActions::clearNotice)
 
     val isPlayingFromThisPlaylist = playerState.currentTrack?.let { current ->
-        current.playlistId == viewModel.selectedPlaylistId && tracks.any { it.id == current.id }
+        current.playlistId == playlistId && tracks.any { it.id == current.id }
     } == true
 
     // Detect system accessibility animation settings
@@ -214,8 +256,8 @@ fun MareaPlaylistScreen(
     val onAccent = Color(0xFF351B10)
 
     var showAdd by remember { mutableStateOf(false) }
-    var searchOpen by rememberSaveable(viewModel.selectedPlaylistId) { mutableStateOf(false) }
-    var searchQuery by rememberSaveable(viewModel.selectedPlaylistId) { mutableStateOf("") }
+    var searchOpen by rememberSaveable(playlistId) { mutableStateOf(false) }
+    var searchQuery by rememberSaveable(playlistId) { mutableStateOf("") }
     val searchFocus = remember { FocusRequester() }
     var feedbackMessage by remember { mutableStateOf<String?>(null) }
     var feedbackColor by remember { mutableStateOf(mint) }
@@ -231,7 +273,7 @@ fun MareaPlaylistScreen(
     }
 
     // Sorting state
-    var selectedSort by rememberSaveable(viewModel.selectedPlaylistId) { mutableStateOf(MareaSortOption.ORIGINAL) }
+    var selectedSort by rememberSaveable(playlistId) { mutableStateOf(MareaSortOption.ORIGINAL) }
     val sortedTracks = remember(tracks, selectedSort) {
         when (selectedSort) {
             MareaSortOption.ORIGINAL    -> tracks
@@ -251,11 +293,11 @@ fun MareaPlaylistScreen(
     val totalDurationMin = remember(tracks) { tracks.sumOf { it.durationSeconds.toLong() } / 60 }
 
     LaunchedEffect(showAdd) {
-        if (showAdd) viewModel.loadDownloadedTracks()
+        if (showAdd) onLoadDownloaded?.invoke()
     }
 
     LaunchedEffect(savedNotice) {
-        savedNotice?.let { feedbackMessage = it; feedbackColor = mint; viewModel.clearNotice() }
+        savedNotice?.let { feedbackMessage = it; feedbackColor = mint; clearNotice() }
     }
 
     // Floating feedback auto-dismiss
@@ -306,7 +348,7 @@ fun MareaPlaylistScreen(
                         )
                     }
                     Spacer(Modifier.weight(1f))
-                    MusicPlaylistMenu(playlist, playlistActions)
+                    if (!catalogOriginal && playlist?.isFavorites != true) MusicPlaylistMenu(playlist, playlistActions)
                 }
             }
 
@@ -330,8 +372,8 @@ fun MareaPlaylistScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 modifier = Modifier.weight(1f)
                             )
-                            TextButton(onClick = viewModel::clearError) {
-                                Text("Cerrar", color = MaterialTheme.colorScheme.onErrorContainer)
+                            TextButton(onClick = onRetry ?: onClearError) {
+                                Text(if (onRetry == null) "Cerrar" else "Reintentar", color = MaterialTheme.colorScheme.onErrorContainer)
                             }
                         }
                     }
@@ -348,13 +390,17 @@ fun MareaPlaylistScreen(
                     onSurface          = onSurface,
                     secondary          = secondary,
                     accent             = peach,
-                    animationsEnabled  = animationsEnabled
+                    animationsEnabled  = animationsEnabled,
+                    squareCover        = catalogOriginal || playlist?.isYoutubeCopy == true,
+                    album              = album,
+                    byline             = catalogByline,
+                    loading            = loading
                 )
             }
 
-            if (playlist?.editable == false && !saved) item {
-                TextButton(enabled = !saving, onClick = viewModel::saveShared) {
-                    Text(if (saving) "Guardando…" else "Guardar en mi biblioteca")
+            if (shareAction != null) item {
+                TextButton(enabled = shareAction.enabled, onClick = shareAction.onClick) {
+                    Text(shareAction.label)
                 }
             }
 
@@ -366,7 +412,7 @@ fun MareaPlaylistScreen(
                     isPlaying             = playerState.playing,
                     repeatMode            = playerState.repeatMode,
                     shuffleActive         = playerState.shuffleModeEnabled && isPlayingFromThisPlaylist,
-                    timerDurationMs       = playerState.sleepTimerDurationMs,
+                    timerEndAt            = playerState.sleepTimerEndAt,
                     hasTracks             = tracks.isNotEmpty(),
                     accent                = peach,
                     surface               = surface,
@@ -377,7 +423,7 @@ fun MareaPlaylistScreen(
                         if (isPlayingFromThisPlaylist) {
                             audioController.toggleCurrent()
                         } else if (sortedTracks.isNotEmpty()) {
-                            playTracks(audioController, sortedTracks, sortedTracks.first(), viewModel.selectedPlaylistId)
+                            playTracks(audioController, sortedTracks, sortedTracks.first(), playlistId, playlist?.name)
                         }
                     },
                     onShuffle = {
@@ -386,7 +432,7 @@ fun MareaPlaylistScreen(
                                 audioController.toggleShuffle()
                             } else {
                                 audioController.setShuffleMode(true)
-                                playTracks(audioController, sortedTracks, sortedTracks.random(), viewModel.selectedPlaylistId)
+                                playTracks(audioController, sortedTracks, sortedTracks.random(), playlistId, playlist?.name)
                             }
                         }
                     },
@@ -434,14 +480,20 @@ fun MareaPlaylistScreen(
                 }
             }
 
-            if (playlist?.editable == true) {
+            if (editable) {
                 item { PlaylistAddSongs(peach) { showAdd = true } }
             }
+            if (copyAction != null) item {
+                PlaylistAddSongs(peach, label = copyAction.label, enabled = copyAction.enabled, onClick = copyAction.onClick)
+            }
 
-            if (visibleTracks.isEmpty()) {
+            if (loading) {
+                item { LinearProgressIndicator(Modifier.fillMaxWidth(), color = peach) }
+            } else if (visibleTracks.isEmpty() && error == null) {
                 item {
                     Text(
                         text = if (searchQuery.isNotBlank()) "No se encontraron canciones."
+                            else if (playlist?.isFavorites == true) "Las canciones que marques con Me gusta aparecerán aquí."
                             else "Esta lista no tiene canciones.",
                         color = secondary,
                         modifier = Modifier.padding(horizontal = 4.dp, vertical = 16.dp)
@@ -450,7 +502,7 @@ fun MareaPlaylistScreen(
             } else {
                 items(visibleTracks, key = { it.id }) { track ->
                     val isActive = isPlayingFromThisPlaylist && playerState.currentTrack?.id == track.id
-                    val isFavorite = favoriteTrackIds.contains(track.id)
+                    val isFavorite = playlist?.isFavorites == true || track.id in favoriteTrackIds
 
                     MareaTrackRowItem(
                         track              = track,
@@ -463,7 +515,7 @@ fun MareaPlaylistScreen(
                         mint               = mint,
                         animationsEnabled  = animationsEnabled,
                         onClick = {
-                            playTracks(audioController, sortedTracks, track, viewModel.selectedPlaylistId)
+                            playTracks(audioController, sortedTracks, track, playlistId, playlist?.name)
                             onOpenPlayer(playlist?.name ?: "Mi lista")
                         },
                         onSwipeFavorite = {
@@ -477,7 +529,7 @@ fun MareaPlaylistScreen(
                                 msgId           = track.sourceMessageId,
                                 durationSeconds = track.durationSeconds,
                                 thumbnailUrl    = track.thumbnailUrl,
-                                playlistId      = viewModel.selectedPlaylistId,
+                                playlistId      = playlistId,
                                 artist          = track.artist
                             )
                             val allAudioTracks = sortedTracks.map {
@@ -488,7 +540,7 @@ fun MareaPlaylistScreen(
                                     msgId           = it.sourceMessageId,
                                     durationSeconds = it.durationSeconds,
                                     thumbnailUrl    = it.thumbnailUrl,
-                                    playlistId      = viewModel.selectedPlaylistId,
+                                    playlistId      = playlistId,
                                     artist          = it.artist
                                 )
                             }
@@ -512,16 +564,17 @@ fun MareaPlaylistScreen(
                             }
                         },
                         onQueueEnd = {
-                            audioController.addToQueueEnd(track.toAudioTrack(viewModel.selectedPlaylistId))
+                            audioController.addToQueueEnd(track.toAudioTrack(playlistId,
+                                com.ronaldcolocho.taskly.audio.DjTheme.fromPlaylist(playlist?.name)))
                             feedbackMessage = "Agregada al final: ${track.name}"
                             feedbackColor = mint
                         },
-                        canRemove = playlist?.editable == true,
+                        canRemove = editable,
                         offline = track.id in offlineTrackIds,
                         download = downloadStates[track.id] ?: trackActions.downloadState(track.id),
                         onAddToPlaylist = { selectedTrack = track },
                         onDownload = { trackActions.download(track) },
-                        onRemove = { viewModel.removeTrack(track) }
+                        onRemove = { onRemoveTrack(track) }
                     )
                 }
             }
@@ -581,7 +634,7 @@ fun MareaPlaylistScreen(
         DownloadedAudioDialog(
             tracks      = (library.items.filter { it.availableOffline }.map { it.track } + downloadedTracks).distinctBy { it.id },
             existingIds = tracks.mapTo(mutableSetOf()) { it.id },
-            onAdd       = viewModel::addTrack,
+            onAdd       = onAddTrack,
             onPreview   = { track -> previewTrack(audioController, track) }
         ) { showAdd = false }
     }
@@ -596,14 +649,12 @@ private fun MareaPlaylistHeader(
     onSurface: Color,
     secondary: Color,
     accent: Color,
-    animationsEnabled: Boolean
+    animationsEnabled: Boolean,
+    squareCover: Boolean,
+    album: Boolean,
+    byline: String,
+    loading: Boolean
 ) {
-    val tilt by rememberInfiniteTransition(label = "playlistCover").animateFloat(
-        initialValue = -6f,
-        targetValue = 6f,
-        animationSpec = infiniteRepeatable(tween(9000, easing = EaseInOutCubic), RepeatMode.Reverse),
-        label = "tiltAngle"
-    )
     val mint = Color(0xFFA5D9BE)
     val lavender = Color(0xFFADA0DA)
     val apricot = Color(0xFFEAB098)
@@ -612,48 +663,74 @@ private fun MareaPlaylistHeader(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        Box(
-            modifier = Modifier.size(114.dp)
-                .graphicsLayer { rotationZ = if (animationsEnabled) tilt else 0f }
-                .drawBehind {
-                    val discRadius = size.minDimension * 0.43f
-                    drawCircle(lavender.copy(alpha = 0.38f))
-                    drawCircle(
-                        brush = Brush.sweepGradient(
-                            listOf(lavender, apricot, mint, lavender),
-                            center
-                        ),
-                        radius = discRadius
-                    )
-                    repeat(5) { groove ->
+        if (squareCover) {
+            Box(Modifier.size(114.dp).clip(RoundedCornerShape(16.dp)).background(centerColor),
+                contentAlignment = Alignment.Center) {
+                val coverUrl = playlist?.coverUrl.orEmpty()
+                if (coverUrl.isNotBlank()) {
+                    AsyncImage(coverUrl, "Portada cuadrada", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                } else {
+                    Icon(Icons.Default.LibraryMusic, "Portada de la lista", tint = secondary)
+                }
+            }
+        } else {
+            val tilt by rememberInfiniteTransition(label = "playlistCover").animateFloat(
+                initialValue = -6f,
+                targetValue = 6f,
+                animationSpec = infiniteRepeatable(tween(9000, easing = EaseInOutCubic), RepeatMode.Reverse),
+                label = "tiltAngle"
+            )
+            Box(
+                modifier = Modifier.size(114.dp)
+                    .graphicsLayer { rotationZ = if (animationsEnabled) tilt else 0f }
+                    .drawBehind {
+                        val discRadius = size.minDimension * 0.43f
+                        val customCover = playlist?.coverColor?.gradient()
+                        drawCircle(lavender.copy(alpha = 0.38f))
                         drawCircle(
-                            color = centerColor.copy(alpha = 0.14f),
-                            radius = discRadius * (0.46f + groove * 0.115f),
-                            style = Stroke(1.dp.toPx())
+                            brush = customCover ?: Brush.sweepGradient(
+                                listOf(lavender, apricot, mint, lavender),
+                                center
+                            ),
+                            radius = discRadius
                         )
-                    }
-                },
-            contentAlignment = Alignment.Center
-        ) {
-            val coverUrl = playlist?.coverUrl.orEmpty()
-            if (coverUrl.isNotBlank()) {
-                AsyncImage(
-                    model = coverUrl,
-                    contentDescription = "Carátula de la lista",
-                    modifier = Modifier.fillMaxSize(0.86f).clip(CircleShape),
-                    contentScale = ContentScale.Crop
+                        repeat(5) { groove ->
+                            drawCircle(
+                                color = centerColor.copy(alpha = 0.14f),
+                                radius = discRadius * (0.46f + groove * 0.115f),
+                                style = Stroke(1.dp.toPx())
+                            )
+                        }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                val coverUrl = playlist?.coverUrl.orEmpty()
+                if (coverUrl.isNotBlank()) {
+                    AsyncImage(
+                        model = coverUrl,
+                        contentDescription = "Carátula de la lista",
+                        modifier = Modifier.fillMaxSize(0.86f).clip(CircleShape),
+                        contentScale = ContentScale.Crop
+                    )
+                }
+                if (playlist?.isFavorites == true) {
+                    Icon(Icons.Default.Favorite, contentDescription = null, tint = Color.White, modifier = Modifier.size(37.dp))
+                } else Box(
+                    Modifier.size(38.dp).clip(CircleShape).background(centerColor)
                 )
             }
-            Box(
-                Modifier.size(38.dp).clip(CircleShape).background(centerColor)
-            )
         }
         Column(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             Text(
-                "LISTA", color = accent, fontFamily = BricolageGrotesque,
+                when {
+                    album -> "ÁLBUM"
+                    playlist?.isFavorites == true -> "LISTA FIJA"
+                    else -> "LISTA"
+                },
+                color = accent, fontFamily = BricolageGrotesque,
                 fontWeight = FontWeight.Bold, fontSize = 12.sp, letterSpacing = 1.sp
             )
             Text(
@@ -665,9 +742,11 @@ private fun MareaPlaylistHeader(
                 else "${totalMinutes / 60} h ${totalMinutes % 60} min"
             val count = if (trackCount == 1) "1 canción" else "$trackCount canciones"
             Text(
-                "$count · $duration", color = secondary,
+                if (loading) "Cargando canciones…" else "$count · $duration", color = secondary,
                 fontFamily = BricolageGrotesque, fontSize = 13.sp, lineHeight = 17.sp
             )
+            if (byline.isNotBlank()) Text(byline, color = secondary, fontFamily = BricolageGrotesque,
+                fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -678,7 +757,7 @@ private fun MareaPrimaryActionsRow(
     isPlaying: Boolean,
     repeatMode: AudioRepeatMode,
     shuffleActive: Boolean,
-    timerDurationMs: Long?,
+    timerEndAt: Long?,
     hasTracks: Boolean,
     accent: Color,
     surface: Color,
@@ -733,7 +812,7 @@ private fun MareaPrimaryActionsRow(
             repeatLabel, repeatMode != AudioRepeatMode.OFF, accent, surface, onSurface, onRepeat
         )
         MusicSleepTimerButton(
-            timerDurationMs, onSurface, accent, onTimer,
+            timerEndAt, onSurface, accent, onTimer,
             modifier = Modifier.sizeIn(minWidth = 52.dp, minHeight = 52.dp)
                 .border(1.dp, outline, shape).clip(shape).background(surface),
             icon = Icons.Outlined.Timer
@@ -835,7 +914,9 @@ internal fun PlaylistOrderAndSearch(
 }
 
 @Composable
-private fun PlaylistAddSongs(accent: Color, onAdd: () -> Unit) {
+private fun PlaylistAddSongs(
+    accent: Color, label: String = "Agregar canciones", enabled: Boolean = true, onClick: () -> Unit
+) {
     val shape = RoundedCornerShape(17.dp)
     Row(
         modifier = Modifier.fillMaxWidth().height(49.dp).clip(shape)
@@ -851,12 +932,12 @@ private fun PlaylistAddSongs(accent: Color, onAdd: () -> Unit) {
                     ))
                 )
             }
-            .clickable(role = Role.Button, onClick = onAdd),
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
     ) {
-        Icon(Icons.Default.Add, null, tint = accent, modifier = Modifier.size(22.dp))
-        Text("Agregar canciones", color = accent, fontFamily = BricolageGrotesque,
+        if (label == "Agregar canciones") Icon(Icons.Default.Add, null, tint = accent, modifier = Modifier.size(22.dp))
+        Text(label, color = accent.copy(alpha = if (enabled) 1f else 0.55f), fontFamily = BricolageGrotesque,
             fontWeight = FontWeight.Bold, fontSize = 15.sp)
     }
 }
@@ -885,7 +966,7 @@ internal fun MareaTrackRowItem(
 ) {
     val offsetX = remember { Animatable(0f) }
     val scope   = rememberCoroutineScope()
-    var showMenu by remember { mutableStateOf(false) }
+    var showActions by remember { mutableStateOf(false) }
     val swipeFavorite by rememberUpdatedState(onSwipeFavorite)
     val swipeQueue by rememberUpdatedState(onSwipeQueue)
     val downloadStatus = if (offline) null else when (download) {
@@ -1107,53 +1188,16 @@ internal fun MareaTrackRowItem(
                 textAlign = TextAlign.End
             )
 
-            // Context Menu Button (options)
-            Box {
-                IconButton(
-                    onClick  = { showMenu = true },
-                    modifier = Modifier.size(40.dp)
-                ) {
-                    Icon(
-                        imageVector        = Icons.Default.MoreVert,
-                        contentDescription = "Opciones de ${track.name}",
-                        tint               = secondary,
-                        modifier           = Modifier.size(18.dp)
-                    )
-                }
-                DropdownMenu(
-                    expanded          = showMenu,
-                    onDismissRequest  = { showMenu = false }
-                ) {
-                    DropdownMenuItem(
-                        text = { Text(if (isFavorite) "Quitar de favoritas" else "Guardar en favoritas") },
-                        onClick = { onSwipeFavorite(); showMenu = false },
-                        leadingIcon = { Icon(Icons.Default.Favorite, null, tint = peach) }
-                    )
-                    DropdownMenuItem(
-                        text       = { Text("Reproducir a continuación") },
-                        onClick    = { onSwipeQueue(); showMenu = false },
-                        leadingIcon = {
-                            Icon(Icons.Default.LibraryMusic, null, tint = peach)
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Agregar al final") },
-                        onClick = { onQueueEnd(); showMenu = false },
-                        leadingIcon = { Icon(Icons.Default.LibraryMusic, null, tint = peach) }
-                    )
-                    MusicTrackActionItems(offline, download,
-                        onAdd = { onAddToPlaylist(); showMenu = false },
-                        onDownload = { onDownload(); showMenu = false })
-                    if (canRemove) DropdownMenuItem(
-                        text       = { Text("Quitar de la lista") },
-                        onClick    = { onRemove(); showMenu = false },
-                        leadingIcon = {
-                            Icon(Icons.Default.Delete, null, tint = Color(0xFFEF4444))
-                        }
-                    )
-                }
+            IconButton(onClick = { showActions = true }, modifier = Modifier.size(40.dp)) {
+                Icon(Icons.Default.MoreVert, "Opciones de ${track.name}", tint = secondary, modifier = Modifier.size(18.dp))
             }
         }
+    }
+    if (showActions) {
+        PlaylistTrackActionsSheet(track, isFavorite, offline, download,
+            onNext = onSwipeQueue, onEnd = onQueueEnd, onFavorite = onSwipeFavorite,
+            onAdd = onAddToPlaylist, onDownload = onDownload, onRemove = onRemove.takeIf { canRemove },
+            onDismiss = { showActions = false })
     }
 }
 
@@ -1243,27 +1287,27 @@ internal fun MareaFloatingMiniPlayer(
     track        : AudioTrack,
     isPlaying    : Boolean,
     progress     : Float,
-    surface      : Color,
     onSurface    : Color,
     secondary    : Color,
     lilac        : Color,
     peach        : Color,
-    onAccent     : Color,
     darkTheme    : Boolean,
+    favorite     : Boolean,
+    favoriteEnabled : Boolean,
+    onToggleFavorite : () -> Unit,
+    playlistButton : @Composable () -> Unit,
     onPlayPause  : () -> Unit,
     onClick      : () -> Unit,
     onSwipeLeft  : () -> Unit = {},
-    onSwipeRight : () -> Unit = {},
-    playlistDetail: Boolean = false
+    onSwipeRight : () -> Unit = {}
 ) {
-    val containerBg = if (!darkTheme) Color(0xFFEAF0F6)
-        else if (playlistDetail) PlaylistDetailSurface else Color(0xFF223E59)
-    val containerBorder = if (!darkTheme) Color.Black.copy(alpha = 0.08f)
-        else if (playlistDetail) PlaylistDetailBorder else Color.White.copy(alpha = 0.16f)
+    val containerBg = if (darkTheme) Color(0xFF203C53) else Color(0xFFEAF0F6)
+    val containerBorder = if (darkTheme) Color(0xFF436078) else Color(0xFFCCD9E5)
+    val progressColor = if (darkTheme) Color(0xFFECA6E5) else Color(0xFF9B4B95)
+    val shape = RoundedCornerShape(percent = 50)
 
     val currentOnSwipeLeft by rememberUpdatedState(onSwipeLeft)
     val currentOnSwipeRight by rememberUpdatedState(onSwipeRight)
-    val currentOnClick by rememberUpdatedState(onClick)
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val dragOffsetX = remember { Animatable(0f) }
@@ -1347,12 +1391,12 @@ internal fun MareaFloatingMiniPlayer(
                 }
                 .shadow(
                     elevation = 16.dp,
-                    shape = RoundedCornerShape(26.dp),
+                    shape = shape,
                     ambientColor = Color.Black.copy(alpha = 0.40f),
                     spotColor = Color.Black.copy(alpha = 0.50f)
                 )
-                .border(1.dp, containerBorder, RoundedCornerShape(26.dp))
-                .clip(RoundedCornerShape(26.dp))
+                .border(1.dp, containerBorder, shape)
+                .clip(shape)
                 .background(containerBg)
                 .pointerInput(Unit) {
                     var totalX = 0f
@@ -1385,57 +1429,47 @@ internal fun MareaFloatingMiniPlayer(
                         }
                     )
                 }
-                .pointerInput(Unit) {
-                    detectTapGestures(
-                        onTap = { currentOnClick() }
-                    )
-                }
+                .clickable(onClickLabel = "Abrir reproductor", onClick = onClick)
         ) {
 
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(
-                    horizontal = if (playlistDetail) 12.dp else 14.dp,
-                    vertical = if (playlistDetail) 8.dp else 10.dp
-                ),
+                .padding(start = 6.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment     = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            // Thumbnail 46dp with 14dp corners
-            Box(
-                modifier = Modifier
-                    .size(46.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(
-                        Brush.linearGradient(
-                            listOf(
-                                MareaTrackColor(track.id, 0),
-                                MareaTrackColor(track.id, 1)
-                            )
-                        )
-                    ),
-                contentAlignment = Alignment.Center
+            MareaScaleButton(
+                onClick = onPlayPause,
+                modifier = Modifier.size(56.dp),
+                shape = CircleShape,
+                contentDescription = if (isPlaying) "Pausar" else "Reproducir"
             ) {
+                Box(Modifier.fillMaxSize().background(Brush.linearGradient(
+                    listOf(Color(0xFF3F5966), Color(0xFF583B34))
+                )))
                 if (track.thumbnailUrl.isNotBlank()) {
                     AsyncImage(
-                        model              = track.thumbnailUrl,
-                        contentDescription = null,
-                        modifier           = Modifier.fillMaxSize(),
-                        contentScale       = ContentScale.Crop
+                        model = track.thumbnailUrl, contentDescription = null,
+                        modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop
                     )
-                } else if (!playlistDetail) {
-                    Icon(
-                        imageVector        = Icons.Default.MusicNote,
-                        contentDescription = null,
-                        tint               = onSurface.copy(alpha = 0.5f),
-                        modifier           = Modifier.size(20.dp)
-                    )
+                    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.48f)))
                 }
+                Canvas(Modifier.fillMaxSize()) {
+                    val stroke = 3.dp.toPx()
+                    val inset = Offset(stroke / 2, stroke / 2)
+                    val diameter = Size(size.width - stroke, size.height - stroke)
+                    drawArc(containerBorder, -90f, 360f, false, inset, diameter, style = Stroke(stroke))
+                    drawArc(progressColor, -90f, progress.coerceIn(0f, 1f) * 360f,
+                        false, inset, diameter, style = Stroke(stroke))
+                }
+                Icon(
+                    if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                    null, tint = Color.White, modifier = Modifier.size(24.dp)
+                )
             }
 
-            // Title & Artist
-            Column(modifier = Modifier.weight(1f)) {
+            Column(modifier = Modifier.weight(1f).padding(start = 6.dp)) {
                 Text(
                     text     = track.name,
                     style    = androidx.compose.ui.text.TextStyle(
@@ -1448,7 +1482,7 @@ internal fun MareaFloatingMiniPlayer(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text     = if (playlistDetail) track.artist.ifBlank { "Taskly" } else "Taskly",
+                    text     = track.artist.ifBlank { track.sourceChannel }.ifBlank { "Taskly" },
                     style    = androidx.compose.ui.text.TextStyle(
                         fontFamily = BricolageGrotesque,
                         fontWeight = FontWeight.Normal,
@@ -1460,33 +1494,15 @@ internal fun MareaFloatingMiniPlayer(
                 )
             }
 
-            // Play / Pause Button 52x46dp with 18dp corners in lilac
-            MareaScaleButton(
-                onClick   = onPlayPause,
-                modifier  = Modifier.size(width = if (playlistDetail) 46.dp else 52.dp, height = 46.dp),
-                shape     = RoundedCornerShape(18.dp),
-                color     = lilac,
-                contentDescription = if (isPlaying) "Pausar" else "Reproducir"
-            ) {
+            playlistButton()
+            IconButton(onClick = onToggleFavorite, enabled = favoriteEnabled) {
                 Icon(
-                    imageVector        = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                    contentDescription = null,
-                    tint               = onAccent,
-                    modifier           = Modifier.size(24.dp)
+                    if (favorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                    if (favorite) "Quitar de favoritas" else "Guardar en favoritas",
+                    tint = if (!favoriteEnabled) onSurface.copy(alpha = 0.48f) else if (favorite) progressColor else onSurface
                 )
             }
         }
-
-        val progressAlignment = if (playlistDetail) Alignment.TopStart else Alignment.BottomStart
-        if (playlistDetail) Box(
-            Modifier.align(progressAlignment).fillMaxWidth().height(3.dp).background(containerBorder)
-        )
-        Box(
-            Modifier.align(progressAlignment)
-                .fillMaxWidth(progress.coerceIn(0f, 1f))
-                .height(3.dp)
-                .background(peach)
-        )
     }
     }
 }

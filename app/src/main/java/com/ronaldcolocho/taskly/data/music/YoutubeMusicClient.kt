@@ -1,6 +1,9 @@
 package com.ronaldcolocho.taskly.data.music
 
 import com.ronaldcolocho.taskly.domain.model.MusicTrack
+import com.ronaldcolocho.taskly.domain.model.MusicRelease
+import com.ronaldcolocho.taskly.domain.model.MusicMoodCollection
+import com.ronaldcolocho.taskly.domain.model.MusicMoodOption
 import com.ronaldcolocho.taskly.domain.model.OnlineMusicSource
 import okhttp3.OkHttpClient
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -35,7 +38,7 @@ class ResolvedMusicStream(
 /** Blocking network operations; callers run on IO, including Media3's loader thread. */
 class YoutubeMusicClient(client: OkHttpClient) {
     init { initialize(client) }
-    private val radioHttp = client.newBuilder().callTimeout(12, java.util.concurrent.TimeUnit.SECONDS).build()
+    private val musicHttp = client.newBuilder().callTimeout(12, java.util.concurrent.TimeUnit.SECONDS).build()
 
     fun search(query: String, page: Page? = null): MusicSearchPage {
         require(query.isNotBlank()) { "Escribe una canción o artista." }
@@ -51,25 +54,87 @@ class YoutubeMusicClient(client: OkHttpClient) {
 
     fun related(reference: String): List<MusicTrack> {
         val id = OnlineMusicSource.youtubeId(reference) ?: throw IOException("Canción no válida.")
-        val payload = JsonObject().apply {
-            add("context", JsonObject().apply { add("client", JsonObject().apply {
-                addProperty("clientName", "WEB_REMIX")
-                addProperty("clientVersion", YoutubeParsingHelper.getYoutubeMusicClientVersion())
-                addProperty("hl", "es"); addProperty("gl", "SV")
-            }) })
+        val payload = musicPayload().apply {
             addProperty("videoId", id); addProperty("playlistId", "RDAMVM$id")
             addProperty("isAudioOnly", true); addProperty("enablePersistentPlaylistPanel", true)
         }
-        val request = okhttp3.Request.Builder().url("https://music.youtube.com/youtubei/v1/next?prettyPrint=false")
+        return parseMusicRadioMetadata(musicRequest("next", payload, "Radio musical"), id)
+    }
+
+    internal fun newReleases(): List<MusicRelease> = parseMusicReleases(browse("FEmusic_new_releases_albums"))
+
+    internal fun releaseTracks(release: MusicRelease): List<MusicTrack> {
+        require(musicReleaseId.matches(release.browseId))
+        return parseMusicReleaseTracks(browse(release.browseId), release)
+    }
+
+    internal fun moodGroups() = parseMusicMoodGroups(browse("FEmusic_moods_and_genres"))
+
+    internal fun moodShelves(option: MusicMoodOption) = parseMusicMoodShelves(
+        browse(MUSIC_MOOD_CATEGORY, params = option.params, maxBytes = 8 * 1024 * 1024L)
+    )
+
+    internal fun moodCollectionTracks(collection: MusicMoodCollection): List<MusicTrack> {
+        if (musicPlaylistBrowseId.matches(collection.browseId)) {
+            return playlistTracks(collection.browseId, collection.thumbnailUrl)
+        }
+        require(musicReleaseId.matches(collection.browseId))
+        return parseMusicCollectionTracks(browse(collection.browseId), "musicShelfRenderer",
+            collection.thumbnailUrl, collection.albumArtist)
+    }
+
+    internal fun playlistTracks(browseId: String, thumbnail: String = ""): List<MusicTrack> {
+        require(musicPlaylistBrowseId.matches(browseId))
+        return parseMusicCollectionTracks(browse(browseId), "musicPlaylistShelfRenderer", thumbnail, artist = "")
+    }
+
+    internal fun fullPlaylistTracks(browseId: String, thumbnail: String): List<MusicTrack> {
+        require(musicPlaylistBrowseId.matches(browseId))
+        var page = parseMusicPlaylistPage(browse(browseId), thumbnail, firstPage = true)
+        var visitorData = page.visitorData
+        val tracks = page.tracks.toMutableList()
+        val seen = mutableSetOf<String>()
+        while (true) {
+            val next = page.continuation ?: break
+            if (!seen.add(next) || seen.size > 100) throw IOException("No se pudo cargar la lista completa")
+            val payload = musicPayload(country = null, visitorData = visitorData).apply { addProperty("continuation", next) }
+            page = parseMusicPlaylistPage(musicRequest("browse", payload, "Catálogo musical"), thumbnail, firstPage = false)
+            visitorData = page.visitorData ?: visitorData
+            tracks += page.tracks
+        }
+        return tracks.distinctBy(MusicTrack::id)
+    }
+
+    private fun browse(browseId: String, params: String? = null, maxBytes: Long = 2 * 1024 * 1024L): String {
+        val payload = musicPayload(country = null).apply {
+            addProperty("browseId", browseId)
+            params?.let { addProperty("params", it) }
+        }
+        return musicRequest("browse", payload, "Catálogo musical", maxBytes)
+    }
+
+    private fun musicPayload(country: String? = "SV", visitorData: String? = null) = JsonObject().apply {
+        val clientContext = JsonObject().apply {
+            addProperty("clientName", "WEB_REMIX")
+            addProperty("clientVersion", YoutubeParsingHelper.getYoutubeMusicClientVersion())
+            addProperty("hl", "es")
+            country?.let { addProperty("gl", it) }
+            visitorData?.let { addProperty("visitorData", it) }
+        }
+        add("context", JsonObject().apply { add("client", clientContext) })
+    }
+
+    private fun musicRequest(endpoint: String, payload: JsonObject, label: String, maxBytes: Long = 2 * 1024 * 1024L): String {
+        val request = okhttp3.Request.Builder().url("https://music.youtube.com/youtubei/v1/$endpoint?prettyPrint=false")
             .post(payload.toString().toRequestBody("application/json".toMediaType()))
         YoutubeParsingHelper.getYoutubeMusicHeaders().forEach { (name, values) -> values.forEach { request.addHeader(name, it) } }
         request.header("User-Agent", USER_AGENT)
-        return radioHttp.newCall(request.build()).execute().use { response ->
-            if (!response.isSuccessful) throw IOException("Radio musical HTTP ${response.code}")
-            val source = response.body?.source() ?: throw IOException("Respuesta vacía de radio")
-            source.request(2_097_153)
-            if (source.buffer.size > 2_097_152) throw IOException("Respuesta de radio demasiado grande")
-            parseMusicRadioMetadata(source.buffer.readUtf8(), id)
+        return musicHttp.newCall(request.build()).execute().use { response ->
+            if (!response.isSuccessful) throw IOException("$label HTTP ${response.code}")
+            val source = response.body?.source() ?: throw IOException("$label sin respuesta")
+            source.request(maxBytes + 1)
+            if (source.buffer.size > maxBytes) throw IOException("$label excede el tamaño permitido")
+            source.buffer.readUtf8()
         }
     }
 

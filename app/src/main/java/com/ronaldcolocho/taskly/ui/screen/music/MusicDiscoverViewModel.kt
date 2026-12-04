@@ -8,6 +8,7 @@ import com.google.firebase.auth.FirebaseAuth
 import com.ronaldcolocho.taskly.data.music.OnlineMusicRepository
 import com.ronaldcolocho.taskly.domain.model.CachedAudioReference
 import com.ronaldcolocho.taskly.domain.model.MediaDownloadState
+import com.ronaldcolocho.taskly.domain.model.MusicPlaylist
 import com.ronaldcolocho.taskly.domain.model.MusicTrack
 import com.ronaldcolocho.taskly.domain.repository.IMediaCacheRepository
 import com.ronaldcolocho.taskly.domain.repository.IMusicRepository
@@ -17,6 +18,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -28,7 +30,8 @@ enum class MusicSearchCategory(val label: String) {
     ALL("Todo"),
     SONGS("Canciones"),
     ARTISTS("Artistas"),
-    ALBUMS("Álbumes")
+    ALBUMS("Álbumes"),
+    PLAYLISTS("Listas")
 }
 
 data class MusicDiscoverState(
@@ -68,9 +71,11 @@ class MusicDiscoverViewModel @Inject constructor(
     val favorites = uid?.let { music.observeFavorites(it).map { tracks -> tracks.map { track -> track.id }.toSet() }
         .catch { _state.update { it.copy(feedback = "No se pudieron cargar las favoritas.") }; emit(emptySet()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet()) } ?: MutableStateFlow(emptySet())
-    val playlists = uid?.let { music.observePlaylists(it).catch {
-        _state.update { it.copy(feedback = "No se pudieron cargar las listas.") }; emit(emptyList())
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList()) } ?: MutableStateFlow(emptyList())
+    val discoverPlaylists = uid?.let { user ->
+        music.observePlaylists(user)
+            .catch { emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    } ?: MutableStateFlow<List<MusicPlaylist>>(emptyList())
     private var searchJob: Job? = null
     private var generation = 0
     private var nextPage: Page? = null
@@ -90,7 +95,7 @@ class MusicDiscoverViewModel @Inject constructor(
 
     private fun loadRecentSearches(): List<String> {
         val raw = prefs.getString(KEY_RECENT_SEARCHES, null)
-        return if (raw.isNullOrBlank()) {
+        return if (raw == null) {
             listOf("cumbia", "baladas románticas", "música para estudiar")
         } else {
             raw.split("\n").map { it.trim() }.filter { it.isNotBlank() }
@@ -136,12 +141,14 @@ class MusicDiscoverViewModel @Inject constructor(
         savedState["music_discover_query"] = ""
         generation++
         searchJob?.cancel()
+        nextPage = null
         _state.update {
             it.copy(
                 query = "",
                 searchedQuery = "",
                 tracks = emptyList(),
                 loading = false,
+                hasMore = false,
                 error = null,
                 selectedCategory = MusicSearchCategory.ALL
             )
@@ -153,25 +160,65 @@ class MusicDiscoverViewModel @Inject constructor(
         search()
     }
 
+    fun searchLive(
+        query: String,
+        immediately: Boolean = false,
+        onTracks: ((List<MusicTrack>) -> Unit)? = null
+    ) {
+        if (query.isBlank()) {
+            clearSearch()
+            return
+        }
+        val previous = state.value
+        savedState["music_discover_query"] = query
+        _state.update { it.copy(query = query) }
+        val trimmed = query.trim()
+        if (!immediately && trimmed == previous.query.trim() &&
+            (previous.loading || previous.searchedQuery == trimmed && previous.error == null)) return
+
+        requestSearch(trimmed, live = true, debounceMs = if (immediately) 0L else 320L, onTracks = onTracks)
+    }
+
     fun search(more: Boolean = false) {
         val query = state.value.query.trim()
         if (query.isBlank()) return
-        if (!more) {
-            addRecentSearch(query)
-        }
-        val append = more && query == state.value.searchedQuery
+        if (more && (state.value.loading || query != state.value.searchedQuery)) return
+        if (!more) addRecentSearch(query)
+        requestSearch(query, append = more)
+    }
+
+    private fun requestSearch(
+        query: String,
+        append: Boolean = false,
+        live: Boolean = false,
+        debounceMs: Long = 0L,
+        onTracks: ((List<MusicTrack>) -> Unit)? = null
+    ) {
         val page = if (append) nextPage ?: return else null
+        if (!append) nextPage = null
         searchJob?.cancel()
         val request = ++generation
-        _state.update { it.copy(loading = true, error = null, searchedQuery = query,
-            tracks = if (append) it.tracks else emptyList(), hasMore = if (append) it.hasMore else false) }
+        _state.update {
+            it.copy(
+                loading = true, error = null, searchedQuery = if (live) it.searchedQuery else query,
+                tracks = if (append || live) it.tracks else emptyList(), hasMore = append && it.hasMore
+            )
+        }
         searchJob = viewModelScope.launch {
             try {
+                if (debounceMs > 0) delay(debounceMs)
                 val result = withContext(Dispatchers.IO) { online.search(query, page) }
                 if (request != generation) return@launch
                 nextPage = result.nextPage
-                _state.update { it.copy(tracks = (if (append) it.tracks + result.tracks else result.tracks).distinctBy(MusicTrack::id),
-                    loading = false, hasMore = result.nextPage != null) }
+                _state.update {
+                    it.copy(
+                        searchedQuery = query,
+                        tracks = (if (append) it.tracks + result.tracks else result.tracks).distinctBy(MusicTrack::id),
+                        loading = false, hasMore = result.nextPage != null
+                    )
+                }
+                if (live) addRecentSearch(query)
+                onTracks?.invoke(result.tracks)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) {
                 if (request == generation) _state.update { it.copy(loading = false,
@@ -184,18 +231,6 @@ class MusicDiscoverViewModel @Inject constructor(
     fun favorite(track: MusicTrack, favorite: Boolean) = save(track) { user ->
         music.setFavorite(user, track, favorite).getOrThrow()
         if (favorite) "Guardada en favoritas" else "Quitada de favoritas"
-    }
-
-    fun addToPlaylist(track: MusicTrack, playlistId: String) = save(track) { user ->
-        music.addTrackToPlaylist(user, playlistId, track).getOrThrow()
-        "Canción guardada en la lista"
-    }
-
-    fun createPlaylist(track: MusicTrack, name: String) = save(track) { user ->
-        require(name.isNotBlank()) { "Escribe un nombre para la lista." }
-        val playlist = music.createPlaylist(user, name.trim()).getOrThrow()
-        music.addTrackToPlaylist(user, playlist, track).getOrThrow()
-        "Lista creada y canción guardada"
     }
 
     private fun save(track: MusicTrack, action: suspend (String) -> String) {

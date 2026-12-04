@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Search
@@ -97,6 +98,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -122,6 +124,8 @@ import com.ronaldcolocho.taskly.audio.AudioPlayerController
 import com.ronaldcolocho.taskly.audio.AudioRepeatMode
 import com.ronaldcolocho.taskly.audio.AudioTrack
 import com.ronaldcolocho.taskly.domain.model.MusicPlaylist
+import com.ronaldcolocho.taskly.domain.model.MusicMoodOption
+import com.ronaldcolocho.taskly.domain.model.MusicMoodCollection
 import com.ronaldcolocho.taskly.domain.model.MusicTrack
 import com.ronaldcolocho.taskly.domain.model.MusicLibraryFilter
 import com.ronaldcolocho.taskly.domain.model.MusicLibraryOrder
@@ -145,7 +149,7 @@ import com.ronaldcolocho.taskly.ui.theme.MareaSurfaceLight
 // MusicScreen — REDESIGN VISUAL MAREA
 // ─────────────────────────────────────────────────────────────
 @Composable
-fun MusicScreen(
+internal fun MusicScreen(
     audioController: AudioPlayerController,
     selectedSection: MusicSection,
     onSectionSelected: (MusicSection) -> Unit,
@@ -156,17 +160,68 @@ fun MusicScreen(
     libraryViewModel: MusicLibraryViewModel = hiltViewModel(),
     trackActions: MusicTrackActionsViewModel = hiltViewModel(),
     playlistActions: MusicPlaylistActionsViewModel = hiltViewModel(),
-    onOpenConverter: () -> Unit = {}
+    onOpenConverter: () -> Unit = {},
+    onOpenMood: (MusicMoodOption) -> Unit = {},
+    onOpenCatalog: (MusicMoodCollection) -> Unit = {}
 ) {
+    var djSearch by rememberSaveable { mutableStateOf<String?>(null) }
+    var showDjSources by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(selectedSection) { if (selectedSection != MusicSection.DISCOVER) djSearch = null }
     if (selectedSection == MusicSection.DISCOVER) {
-        MusicDiscoverScreen(audioController, onNavigateBack)
+        val source = djSearch
+        val cancelDjSearch = {
+            djSearch = null
+            onSectionSelected(MusicSection.HOME)
+        }
+        androidx.activity.compose.BackHandler(enabled = source != null, onBack = cancelDjSearch)
+        MusicDiscoverScreen(audioController, onBack = if (source == null) onNavigateBack else cancelDjSearch,
+            djQuery = source, onDjSong = source?.let {
+                { selected, suggestions ->
+                    val seed = selected.toAudioTrack().copy(relatedAutoplay = true)
+                    val sourceQueue = (listOf(selected) + suggestions).distinctBy(MusicTrack::id).take(6)
+                        .map { it.toAudioTrack().copy(relatedAutoplay = true) }
+                    val opening = if (suggestions.isNotEmpty()) djStationOpening(source) else emptyList()
+                    val station = if (suggestions.isNotEmpty()) djStationTheme(source) else null
+                    audioController.playDj(sourceQueue, seed, requestedOpening = opening, stationTheme = station)
+                    cancelDjSearch()
+                }
+            }, onOpenPlaylist = onOpenPlaylist)
         return
     }
+    val isHome = selectedSection == MusicSection.HOME
     val tracks by viewModel.mostPlayed.collectAsStateWithLifecycle()
-    val playlists = if (selectedSection == MusicSection.PLAYLISTS)
+    val playlists = if (isHome || selectedSection == MusicSection.PLAYLISTS)
         viewModel.playlists.collectAsStateWithLifecycle().value else emptyList()
+    val homeContent = if (isHome) {
+        val favorites by viewModel.homeFavorites.collectAsStateWithLifecycle()
+        remember(tracks, favorites) { musicHomeContent(tracks, favorites) }
+    } else null
+    val homeMixViewModel = if (isHome) hiltViewModel<MusicHomeMixViewModel>() else null
+    val homeMix = homeMixViewModel?.mix?.collectAsStateWithLifecycle()?.value
+    val releasesViewModel = if (isHome) hiltViewModel<MusicReleasesViewModel>() else null
+    val releases = releasesViewModel?.releases?.collectAsStateWithLifecycle()?.value
+    val moodsViewModel = if (isHome) hiltViewModel<MusicMoodsViewModel>() else null
+    val moods = moodsViewModel?.groups?.collectAsStateWithLifecycle()?.value
+    val remixesViewModel = if (isHome) hiltViewModel<MusicRemixesViewModel>() else null
+    val versionsAndRemixes = remixesViewModel?.tracks?.collectAsStateWithLifecycle()?.value
+    if (homeContent != null && homeMixViewModel != null) {
+        val seed = homeContent.mixSeed
+        LaunchedEffect(seed?.id) { seed?.let(homeMixViewModel::load) }
+    }
+    val favoritesPlaylist = if (selectedSection == MusicSection.PLAYLISTS)
+        viewModel.favoritesPlaylist.collectAsStateWithLifecycle().value else null
     val error by viewModel.error.collectAsStateWithLifecycle()
     val playerState by audioController.state.collectAsStateWithLifecycle()
+    if (selectedSection == MusicSection.HOME && showDjSources) {
+        MusicDjSourceSheet(playerState.currentTrack?.takeIf { it.musicContent }?.name,
+            onDismiss = { showDjSources = false },
+            onCurrent = { showDjSources = false; audioController.playDjFromCurrent() },
+            onSearch = { query ->
+                showDjSources = false
+                djSearch = query
+                onSectionSelected(MusicSection.DISCOVER)
+            })
+    }
     val library = if (selectedSection == MusicSection.LIBRARY)
         libraryViewModel.library.collectAsStateWithLifecycle().value else MusicLibraryState()
     val libraryError = if (selectedSection == MusicSection.LIBRARY)
@@ -178,7 +233,10 @@ fun MusicScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, libraryViewModel, selectedSection) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME && selectedSection == MusicSection.LIBRARY) libraryViewModel.refresh()
+            if (event == Lifecycle.Event.ON_RESUME) {
+                if (selectedSection == MusicSection.LIBRARY) libraryViewModel.refresh()
+                releasesViewModel?.load()
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
@@ -186,7 +244,7 @@ fun MusicScreen(
 
     var selectedTrack by remember { mutableStateOf<MusicTrack?>(null) }
     val playlistNotice by playlistActions.notice.collectAsStateWithLifecycle()
-    AddMusicToPlaylistDialog(selectedTrack, trackActions) { selectedTrack = null }
+    MusicPlaylistPickerSheet(selectedTrack, trackActions) { selectedTrack = null }
     MusicActionNotice(playlistNotice, playlistActions::clearNotice)
     var showCreate by remember { mutableStateOf(false) }
     var showVisualEffectsSheet by remember { mutableStateOf(false) }
@@ -229,7 +287,10 @@ fun MusicScreen(
     }
 
     // Chunk playlists into rows of 2 for the grid
-    val playlistRows = remember(visiblePlaylists) { visiblePlaylists.chunked(2) }
+    val playlistRows = remember(visiblePlaylists, favoritesPlaylist, playlistQuery) {
+        val pinned = favoritesPlaylist?.takeIf { it.name.contains(playlistQuery, ignoreCase = true) }
+        (listOfNotNull(pinned) + visiblePlaylists).chunked(2)
+    }
 
     LaunchedEffect(requestSearchFocus, selectedSection) {
         if (requestSearchFocus && searchExpanded) {
@@ -256,7 +317,6 @@ fun MusicScreen(
 
     // Marea Theme Tokens
     val darkTheme = isSystemInDarkTheme()
-    val isHome = selectedSection == MusicSection.HOME
     val background = when {
         !darkTheme -> MareaBackgroundLight
         isHome -> MusicHomeBackground
@@ -277,6 +337,9 @@ fun MusicScreen(
         else -> MusicHomeAccentLight
     }
     val onAccent   = Color(0xFF0F2233)  // Deep readable dark navy
+    val homeColors = MusicHomeColors(surface, onSurface, secondary, mint)
+    val playNext: (MusicTrack) -> Unit = { audioController.addToQueueNext(it.toAudioTrack()) }
+    val playLast: (MusicTrack) -> Unit = { audioController.addToQueueEnd(it.toAudioTrack()) }
 
     // Continuous monotonic time driven by frame clock for fluid living tide in background
     var animTimeSec by remember { mutableFloatStateOf(0f) }
@@ -342,7 +405,7 @@ fun MusicScreen(
 
         key(selectedSection) {
             LazyColumn(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().then(if (isHome) Modifier.testTag("music_home") else Modifier),
                 state = when (selectedSection) {
                     MusicSection.HOME, MusicSection.DISCOVER -> homeListState
                     MusicSection.PLAYLISTS -> playlistsListState
@@ -466,26 +529,74 @@ fun MusicScreen(
                     )
                 }
 
-                if (isHome) {
+                if (isHome && homeContent != null) {
                     if (playerState.currentTrack != null) item(key = "music_resume") {
                         MusicResumeCard(playerState,
                             onToggle = audioController::toggleCurrent, onOpenPlayer = { onOpenPlayer("Música") })
                     }
-                    val recentTracks = tracks.filter { it.lastPlayedAt > 0 }.sortedByDescending { it.lastPlayedAt }.take(10)
-                    if (recentTracks.isNotEmpty()) {
-                        item(key = "recent_title") {
-                            Text("Escuchadas recientemente", color = onSurface, fontFamily = BricolageGrotesque,
-                                fontWeight = FontWeight.Bold, fontSize = 22.sp, lineHeight = 25.sp,
-                                modifier = Modifier.padding(start = 18.dp, end = 16.dp, top = 12.dp, bottom = 13.dp))
+                    item(key = "music_dj") {
+                        val dj by audioController.djState.collectAsStateWithLifecycle()
+                        MusicDjCard(dj, animationsEnabled,
+                            onStart = { showDjSources = true },
+                            onNext = audioController::next, onStop = audioController::stopDj,
+                            onOpenPlayer = { onOpenPlayer("Música") }, onResume = audioController::toggleCurrent,
+                            onChangeMusic = { showDjSources = true })
+                    }
+                    val shortcutPlaylists = playlists.take(2)
+                    if (homeContent.quickAccess.isNotEmpty() || shortcutPlaylists.isNotEmpty()) {
+                        item(key = "music_quick_access") {
+                            MusicQuickAccess(homeContent.quickAccess, shortcutPlaylists, playerState.currentTrack?.id,
+                                homeColors, onTrack = { track ->
+                                    playTracks(audioController, homeContent.quickAccess, track)
+                                    onOpenPlayer("Acceso rápido")
+                                }, onPlaylist = onOpenPlaylist)
                         }
-                        item(key = "recent_tracks") {
-                            MostPlayedCarousel(recentTracks, playerState.currentTrack?.id, playerState.playing,
-                                animationsEnabled, onSurface, secondary, mint,
-                                onTrackClick = { track ->
-                                    playTracks(audioController, recentTracks, track)
-                                    onOpenPlayer("Escuchadas recientemente")
-                                }, showRank = false)
+                    }
+                    if (homeContent.quickPicks.isNotEmpty()) item(key = "music_quick_picks") {
+                        MusicHomeSongShelf("Selecciones rápidas", homeContent.quickPicks, playerState.currentTrack?.id,
+                            homeColors, onTrack = { track ->
+                                playTracks(audioController, homeContent.quickPicks, track)
+                                onOpenPlayer("Selecciones rápidas")
+                            }, onNext = playNext, onEnd = playLast, onAdd = { selectedTrack = it })
+                    }
+                    if (releasesViewModel != null) item(key = "music_new_releases") {
+                        MusicNewReleases(releases, homeColors,
+                            onRetry = releasesViewModel::load, onRelease = { release ->
+                                onOpenCatalog(MusicMoodCollection(release.browseId, release.title, release.artist,
+                                    release.thumbnailUrl, release.artist))
+                            })
+                    }
+                    if (moodsViewModel != null) item(key = "music_moods") {
+                        MusicMoodsBlock(moods, homeColors, onRetry = moodsViewModel::retry, onOption = onOpenMood)
+                    }
+                    if (remixesViewModel != null) item(key = "music_versions_remixes") {
+                        val title = "Versiones y remixes"
+                        val songs = versionsAndRemixes?.getOrNull().orEmpty()
+                        Column(Modifier.testTag("music_versions_remixes")) {
+                            if (songs.isNotEmpty()) {
+                                MusicHomeSongShelf(title, songs, playerState.currentTrack?.id, homeColors,
+                                    onTrack = { song ->
+                                        playTracks(audioController, songs, song, allowRelatedAutoplay = false)
+                                        onOpenPlayer(title)
+                                    }, onNext = playNext, onEnd = playLast, onAdd = { selectedTrack = it })
+                            } else {
+                                val failed = versionsAndRemixes?.isFailure == true
+                                MusicHomeHeading(title, homeColors, "Reintentar".takeIf { failed }, remixesViewModel::retry)
+                                when {
+                                    versionsAndRemixes == null -> MusicCatalogProgress(homeColors)
+                                    failed -> MusicCatalogMessage("No se pudieron cargar las versiones y remixes.", homeColors)
+                                    else -> MusicCatalogMessage("No hay versiones ni remixes disponibles.", homeColors)
+                                }
+                            }
                         }
+                    }
+                    if (homeMix != null) item(key = "music_home_mix") {
+                        MusicHomeSongShelf("Mix de canciones", homeMix.tracks, playerState.currentTrack?.id,
+                            homeColors, onTrack = { track ->
+                                playTracks(audioController, homeMix.tracks, track)
+                                onOpenPlayer("Mix de canciones")
+                            }, onNext = playNext, onEnd = playLast, onAdd = { selectedTrack = it },
+                            mix = homeMix, onRetry = { homeMixViewModel?.retry() })
                     }
                     item(key = "most_played_title") {
                         Row(
@@ -577,7 +688,7 @@ fun MusicScreen(
                                         .padding(horizontal = 8.dp, vertical = 3.dp)
                                 ) {
                                     Text(
-                                        text = "${playlists.size}",
+                                        text = (playlists.size + if (favoritesPlaylist != null) 1 else 0).toString(),
                                         style = androidx.compose.ui.text.TextStyle(
                                             fontFamily = BricolageGrotesque,
                                             fontWeight = FontWeight.Bold,
@@ -662,7 +773,7 @@ fun MusicScreen(
                     }
 
                     // ── Empty playlists state ──────────────────────────
-                    if (visiblePlaylists.isEmpty()) {
+                    if (playlistRows.isEmpty()) {
                         item {
                             EmptyPlaylistsState(
                                 hasQuery = playlistQuery.isNotBlank(),
@@ -687,18 +798,25 @@ fun MusicScreen(
                             horizontalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
                             row.forEach { playlist ->
-                                PlaylistGridCard(
-                                    playlist = playlist,
-                                    surface = surface,
-                                    onSurface = onSurface,
-                                    secondary = secondary,
-                                    mint = mint,
-                                    onClick = { onOpenPlaylist(playlist.id) },
-                                    onRename = { name -> viewModel.renamePlaylist(playlist.id, name) },
-                                    onDelete = { viewModel.deletePlaylist(playlist.id) },
-                                    actions = playlistActions,
-                                    modifier = Modifier.weight(1f)
-                                )
+                                key(playlist.id) {
+                                    val collage = key(playlist) {
+                                        val flow = remember(viewModel) { viewModel.playlistCollage(playlist) }
+                                        flow.collectAsStateWithLifecycle(initialValue = emptyList()).value
+                                    }
+                                    PlaylistGridCard(
+                                        playlist = playlist,
+                                        collage = collage,
+                                        surface = surface,
+                                        onSurface = onSurface,
+                                        secondary = secondary,
+                                        mint = mint,
+                                        onClick = { onOpenPlaylist(playlist.id) },
+                                        onRename = { name -> viewModel.renamePlaylist(playlist.id, name) },
+                                        onDelete = { viewModel.deletePlaylist(playlist.id) },
+                                        actions = playlistActions,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
                             }
                             if (row.size == 1) {
                                 Spacer(Modifier.weight(1f))
@@ -937,8 +1055,7 @@ private fun MostPlayedCarousel(
     onSurface: Color,
     secondary: Color,
     mint: Color,
-    onTrackClick: (MusicTrack) -> Unit,
-    showRank: Boolean = true
+    onTrackClick: (MusicTrack) -> Unit
 ) {
     val coverSize = (LocalConfiguration.current.screenWidthDp.dp * 0.32f).coerceIn(100.dp, 124.dp)
     LazyRow(
@@ -951,7 +1068,7 @@ private fun MostPlayedCarousel(
             MostPlayedCard(
                 track = track,
                 coverSize = coverSize,
-                rank = if (showRank) index + 1 else 0,
+                rank = index + 1,
                 isActive = isActive,
                 isPlaying = isActive && isPlaying,
                 animationsEnabled = animationsEnabled,
@@ -1108,6 +1225,7 @@ private fun MostPlayedCard(
 @Composable
 private fun PlaylistGridCard(
     playlist: MusicPlaylist,
+    collage: List<String>,
     surface: Color,
     onSurface: Color,
     secondary: Color,
@@ -1155,7 +1273,7 @@ private fun PlaylistGridCard(
                 .aspectRatio(1f)
                 .clip(RoundedCornerShape(16.dp))
                 .background(
-                    Brush.linearGradient(
+                    playlist.coverColor?.gradient() ?: Brush.linearGradient(
                         listOf(
                             MareaTrackColor(playlist.id, 0),
                             MareaTrackColor(playlist.id, 2)
@@ -1163,26 +1281,12 @@ private fun PlaylistGridCard(
                     )
                 )
         ) {
-            if (playlist.coverUrl.isNotBlank()) {
-                AsyncImage(
-                    model = playlist.coverUrl,
-                    contentDescription = playlist.name,
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop
-                )
-            } else {
-                Icon(
-                    Icons.Default.LibraryMusic,
-                    contentDescription = null,
-                    tint = Color.White.copy(alpha = 0.85f),
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .size(38.dp)
-                )
-            }
+            PlaylistGridArtwork(playlist, collage, Modifier.matchParentSize())
 
-            // Top-right 3-dots options menu button with circular glass container
-            Box(
+            if (playlist.isFavorites) {
+                Icon(Icons.Default.PushPin, contentDescription = "Lista fija", tint = Color.White,
+                    modifier = Modifier.align(Alignment.TopEnd).padding(10.dp).size(16.dp))
+            } else Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(6.dp)
@@ -1297,7 +1401,7 @@ private fun PlaylistGridCard(
             )
             Spacer(Modifier.height(2.dp))
             Text(
-                text = "Lista personalizada",
+                text = if (playlist.isFavorites) "Canciones que te gustan" else "Lista personalizada",
                 style = androidx.compose.ui.text.TextStyle(
                     fontFamily = BricolageGrotesque,
                     fontSize = 11.sp
@@ -2166,27 +2270,27 @@ internal fun playTracks(
     controller: AudioPlayerController,
     tracks: List<MusicTrack>,
     selected: MusicTrack,
-    playlistId: String? = null
+    playlistId: String? = null,
+    playlistName: String? = null,
+    allowRelatedAutoplay: Boolean = true
 ) {
+    val theme = com.ronaldcolocho.taskly.audio.DjTheme.fromPlaylist(playlistName)
     val audioTracks = tracks.map {
-        it.toAudioTrack(playlistId)
+        it.toAudioTrack(playlistId, theme)
     }
     val selectedAudio = audioTracks.firstOrNull { it.id == selected.id } ?: return
-    val queue = com.ronaldcolocho.taskly.audio.playbackQueueForSelection(audioTracks, selectedAudio)
+    val queue = if (allowRelatedAutoplay) {
+        com.ronaldcolocho.taskly.audio.playbackQueueForSelection(audioTracks, selectedAudio)
+    } else {
+        audioTracks
+    }
     controller.updatePlaylist(queue)
     queue.firstOrNull { it.id == selected.id }?.let(controller::playWithQueue)
 }
 
 /** Plays a downloaded song by itself, so previewing never changes the playlist being edited. */
 internal fun previewTrack(controller: AudioPlayerController, track: MusicTrack) {
-    val audioTrack = AudioTrack(
-        track.id,
-        track.url,
-        track.name,
-        track.sourceMessageId,
-        track.durationSeconds,
-        track.thumbnailUrl, artist = track.artist, sourceChannel = track.sourceChannel
-    )
+    val audioTrack = track.toAudioTrack()
     controller.updatePlaylist(listOf(audioTrack))
     controller.toggleTrack(audioTrack)
 }

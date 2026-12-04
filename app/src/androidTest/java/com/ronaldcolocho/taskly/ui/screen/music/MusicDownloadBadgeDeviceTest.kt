@@ -103,6 +103,21 @@ class MusicDownloadBadgeDeviceTest {
             compose.runOnIdle { state = null }
             compose.onNodeWithContentDescription("1 canción descargada").assertIsDisplayed()
             compose.onNodeWithContentDescription("Descargar Demo").assertDoesNotExist()
+            val options = compose.onNodeWithContentDescription("Opciones de Demo")
+            val sheet = compose.onNodeWithTag("playlist_track_actions")
+            options.performClick()
+            sheet.assertIsDisplayed()
+            compose.onNodeWithText("Reproducir a continuación").assertIsDisplayed()
+            compose.onNodeWithText("Descargada").assertIsNotEnabled()
+            compose.onNodeWithText("Disponible sin conexión").assertIsDisplayed()
+            compose.onNodeWithText("Quitar de la lista").assertExists()
+            instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+            sheet.assertDoesNotExist()
+            compose.runOnIdle { offline = false }
+            options.performClick()
+            compose.onNodeWithText("Descargar esta música").performClick()
+            sheet.assertDoesNotExist()
+            compose.runOnIdle { assertEquals(3, downloads); assertEquals(1, playback) }
         }
     }
 }

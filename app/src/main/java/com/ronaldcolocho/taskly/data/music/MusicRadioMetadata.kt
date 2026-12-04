@@ -39,6 +39,4 @@ internal fun parseMusicRadioMetadata(json: String, seedId: String): List<MusicTr
     }.distinctBy { it.id }.take(10)
 }
 
-private fun JsonObject.obj(key: String): JsonObject? = get(key)?.takeIf { it.isJsonObject }?.asJsonObject
-private fun JsonObject.text(): String = get("simpleText")?.asString
-    ?: getAsJsonArray("runs")?.toList().orEmpty().joinToString("") { it.asJsonObject.get("text")?.asString.orEmpty() }
+internal fun JsonObject.obj(key: String): JsonObject? = get(key)?.takeIf { it.isJsonObject }?.asJsonObject

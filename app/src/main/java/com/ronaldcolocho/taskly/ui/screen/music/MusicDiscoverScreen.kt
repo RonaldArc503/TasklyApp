@@ -20,11 +20,9 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -38,6 +36,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -47,6 +46,7 @@ import com.ronaldcolocho.taskly.audio.AudioPlayerController
 import com.ronaldcolocho.taskly.domain.model.MediaDownloadState
 import com.ronaldcolocho.taskly.domain.model.MusicTrack
 import com.ronaldcolocho.taskly.ui.theme.BricolageGrotesque
+import com.ronaldcolocho.taskly.ui.theme.ChatFont
 
 private val DiscoverBg = Color(0xFF0C0F1D)
 private val DiscoverPillBg = Color(0xFF16192E)
@@ -55,14 +55,14 @@ private val DiscoverPink = Color(0xFFE91E63)
 private val DiscoverTextSecondary = Color(0xFF9EA3BA)
 private val DiscoverEqualizerBg = listOf(Color(0xFF634D25), Color(0xFF382910))
 
-private data class TrendingMusicCard(
+internal data class TrendingMusicCard(
     val title: String,
     val artist: String,
     val searchQuery: String,
     val gradient: List<Color>
 )
 
-private val TrendingCatalog = listOf(
+internal val TrendingCatalog = listOf(
     TrendingMusicCard(
         title = "Luces del Malecón",
         artist = "Los Marineros",
@@ -95,7 +95,7 @@ private val TrendingCatalog = listOf(
     )
 )
 
-private val ExploreGenres = listOf(
+internal val ExploreGenres = listOf(
     "Reggaetón", "Pop", "Rock", "Cumbia", "Electrónica", "Salsa", "Bachata", "Trap", "Baladas"
 )
 
@@ -104,19 +104,25 @@ internal fun MusicDiscoverScreen(
     controller: AudioPlayerController,
     onBack: () -> Unit,
     viewModel: MusicDiscoverViewModel = hiltViewModel(),
-    queuePicker: Boolean = false
+    queuePicker: Boolean = false,
+    djQuery: String? = null,
+    onDjSong: ((MusicTrack, List<MusicTrack>) -> Unit)? = null,
+    trackActions: MusicTrackActionsViewModel = hiltViewModel(),
+    onOpenPlaylist: ((String) -> Unit)? = null
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val favorites by viewModel.favorites.collectAsStateWithLifecycle()
-    val playlists by viewModel.playlists.collectAsStateWithLifecycle()
     val downloads by viewModel.downloadStates.collectAsStateWithLifecycle()
     val player by controller.state.collectAsStateWithLifecycle()
     val queuedIds = remember(player.tracks) { player.tracks.map { it.id }.toSet() }
     var playlistTrack by remember { mutableStateOf<MusicTrack?>(null) }
-    var playlistName by rememberSaveable { mutableStateOf("") }
     val snackbar = remember { SnackbarHostState() }
     val keyboard = LocalSoftwareKeyboardController.current
     val search = { keyboard?.hide(); viewModel.search() }
+    val redesigned = !queuePicker && onDjSong == null
+    val runSearch: (String) -> Unit = { query ->
+        if (redesigned) viewModel.searchLive(query, immediately = true) else viewModel.searchDirect(query)
+    }
 
     val voiceLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -124,7 +130,7 @@ internal fun MusicDiscoverScreen(
         if (result.resultCode == Activity.RESULT_OK) {
             val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
             if (!spoken.isNullOrBlank()) {
-                viewModel.searchDirect(spoken)
+                runSearch(spoken)
             }
         }
     }
@@ -144,18 +150,102 @@ internal fun MusicDiscoverScreen(
     LaunchedEffect(state.feedback) {
         state.feedback?.let { snackbar.showSnackbar(it); viewModel.clearFeedback() }
     }
+    LaunchedEffect(djQuery) {
+        if (djQuery?.isNotBlank() == true && state.searchedQuery != djQuery) viewModel.searchDirect(djQuery)
+    }
+
+    val renderTrack: @Composable (MusicTrack, Modifier) -> Unit = { track, modifier ->
+        val isPlayingTrack = player.currentTrack?.id == track.id
+        MusicDiscoverRow(
+            track = track,
+            favorite = track.id in favorites,
+            saving = track.id in state.savingIds,
+            downloaded = track.id in state.downloadedIds,
+            download = downloads[track.id],
+            isPlaying = isPlayingTrack && player.playing,
+            isCurrentTrack = isPlayingTrack,
+            queuePicker = queuePicker,
+            alreadyQueued = track.id in queuedIds,
+            onPlay = {
+                if (queuePicker) {
+                    controller.addToQueueEnd(track.toAudioTrack())
+                    viewModel.feedback("Agregada al final de la cola")
+                } else if (onDjSong != null) {
+                    val stationResults = if (!djQuery.isNullOrBlank() && state.searchedQuery == djQuery) state.tracks else emptyList()
+                    onDjSong(track, stationResults)
+                } else if (isPlayingTrack) controller.toggleCurrent()
+                else playTracks(controller, state.tracks, track)
+            },
+            onFavorite = { viewModel.favorite(track, track.id !in favorites) },
+            onPlaylist = { playlistTrack = track },
+            onNext = {
+                controller.addToQueueNext(track.toAudioTrack())
+                viewModel.feedback("Agregada para reproducir después")
+            },
+            onEnd = {
+                controller.addToQueueEnd(track.toAudioTrack())
+                viewModel.feedback("Agregada al final de la cola")
+            },
+            onDownload = { viewModel.download(track) },
+            modifier = modifier,
+            redesigned = redesigned
+        )
+    }
+
+    if (redesigned) {
+        LaunchedEffect(viewModel) {
+            val restored = viewModel.state.value
+            if (restored.selectedCategory == MusicSearchCategory.ALBUMS) viewModel.selectCategory(MusicSearchCategory.ALL)
+            if (restored.query.isNotBlank() && restored.searchedQuery != restored.query.trim() && restored.error == null) {
+                viewModel.searchLive(restored.query)
+            }
+        }
+        val playlists by viewModel.discoverPlaylists.collectAsStateWithLifecycle()
+        MusicDiscoverTab(
+            state = state,
+            playlists = if (onOpenPlaylist == null) emptyList() else playlists,
+            snackbar = snackbar,
+            onBack = onBack,
+            onQueryChange = { viewModel.searchLive(it) },
+            onSearch = runSearch,
+            onVoiceSearch = launchVoiceSearch,
+            onCategory = viewModel::selectCategory,
+            onClearRecents = viewModel::clearRecentSearches,
+            onRemoveRecent = viewModel::removeRecentSearch,
+            onLoadMore = { viewModel.search(more = true) },
+            onRetry = {
+                if (state.hasMore && state.searchedQuery == state.query.trim()) viewModel.search(more = true)
+                else runSearch(state.query)
+            },
+            onOpenPlaylist = { onOpenPlaylist?.invoke(it) },
+            onPlayTrend = { card ->
+                viewModel.searchLive(card.searchQuery, immediately = true) { tracks ->
+                    val song = tracks.firstOrNull {
+                        it.name.equals(card.title, ignoreCase = true) && it.artist.equals(card.artist, ignoreCase = true)
+                    }
+                    if (song != null) playTracks(controller, tracks, song)
+                    else viewModel.feedback("No se encontró ${card.title} para reproducir.")
+                }
+            },
+            renderTrack = renderTrack
+        )
+        MusicPlaylistPickerSheet(playlistTrack, trackActions, dismissOnAdd = true) { playlistTrack = null }
+        return
+    }
 
     val isResultsState = state.searchedQuery.isNotBlank() || state.tracks.isNotEmpty() ||
             (state.loading && state.query.isNotBlank()) || state.error != null
 
     val shimmerBrush = rememberShimmerBrush()
 
-    val filteredTracks = remember(state.tracks, state.selectedCategory) {
-        when (state.selectedCategory) {
+    val legacyCategory = state.selectedCategory.takeUnless { it == MusicSearchCategory.PLAYLISTS } ?: MusicSearchCategory.ALL
+    val filteredTracks = remember(state.tracks, legacyCategory) {
+        when (legacyCategory) {
             MusicSearchCategory.ALL -> state.tracks
             MusicSearchCategory.SONGS -> state.tracks
             MusicSearchCategory.ARTISTS -> state.tracks.filter { it.artist.isNotBlank() }
             MusicSearchCategory.ALBUMS -> state.tracks
+            MusicSearchCategory.PLAYLISTS -> state.tracks
         }
     }
 
@@ -185,7 +275,11 @@ internal fun MusicDiscoverScreen(
                         }
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = if (queuePicker) "Añadir canciones" else "Descubrir",
+                            text = when {
+                                queuePicker -> "Añadir canciones"
+                                onDjSong != null -> "Música para el DJ"
+                                else -> "Descubrir"
+                            },
                             fontFamily = BricolageGrotesque,
                             fontWeight = FontWeight.Bold,
                             fontSize = 28.sp,
@@ -377,8 +471,9 @@ internal fun MusicDiscoverScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        IconButton(onClick = { viewModel.clearSearch() }) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, "Volver a Descubrir", tint = Color.White)
+                        IconButton(onClick = { if (onDjSong != null) onBack() else viewModel.clearSearch() }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack,
+                                if (onDjSong != null) "Volver a Inicio de Música" else "Volver a Descubrir", tint = Color.White)
                         }
                         DiscoverSearchBar(
                             query = state.query,
@@ -391,8 +486,12 @@ internal fun MusicDiscoverScreen(
                 }
 
                 item {
+                    if (onDjSong != null) {
+                        Text("Elige la primera canción del DJ", color = MusicHomeAccent,
+                            modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 8.dp))
+                    }
                     CategoryFilterChips(
-                        selected = state.selectedCategory,
+                        selected = legacyCategory,
                         onSelect = viewModel::selectCategory
                     )
                 }
@@ -452,36 +551,7 @@ internal fun MusicDiscoverScreen(
                 }
 
                 items(filteredTracks, key = MusicTrack::id) { track ->
-                    val isPlayingTrack = player.currentTrack?.id == track.id
-                    MusicDiscoverRow(
-                        track = track,
-                        favorite = track.id in favorites,
-                        saving = track.id in state.savingIds,
-                        downloaded = track.id in state.downloadedIds,
-                        download = downloads[track.id],
-                        isPlaying = isPlayingTrack && player.playing,
-                        isCurrentTrack = isPlayingTrack,
-                        queuePicker = queuePicker,
-                        alreadyQueued = track.id in queuedIds,
-                        onPlay = {
-                            if (queuePicker) {
-                                controller.addToQueueEnd(track.toAudioTrack())
-                                viewModel.feedback("Agregada al final de la cola")
-                            } else if (isPlayingTrack) controller.toggleCurrent()
-                            else playTracks(controller, state.tracks, track)
-                        },
-                        onFavorite = { viewModel.favorite(track, track.id !in favorites) },
-                        onPlaylist = { playlistName = ""; playlistTrack = track },
-                        onNext = {
-                            controller.addToQueueNext(track.toAudioTrack())
-                            viewModel.feedback("Agregada para reproducir después")
-                        },
-                        onEnd = {
-                            controller.addToQueueEnd(track.toAudioTrack())
-                            viewModel.feedback("Agregada al final de la cola")
-                        },
-                        onDownload = { viewModel.download(track) }
-                    )
+                    renderTrack(track, Modifier)
                 }
 
                 if (state.loading && state.tracks.isNotEmpty()) {
@@ -511,42 +581,7 @@ internal fun MusicDiscoverScreen(
         }
     }
 
-    playlistTrack?.let { track ->
-        AlertDialog(
-            onDismissRequest = { playlistTrack = null },
-            title = { Text("Guardar en una lista") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(track.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    LazyColumn(Modifier.heightIn(max = 240.dp)) {
-                        items(playlists, key = { it.id }) { playlist ->
-                            TextButton(
-                                onClick = { viewModel.addToPlaylist(track, playlist.id); playlistTrack = null },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(playlist.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                    }
-                    OutlinedTextField(
-                        value = playlistName,
-                        onValueChange = { playlistName = it },
-                        label = { Text("Nueva lista") },
-                        singleLine = true
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = { viewModel.createPlaylist(track, playlistName); playlistTrack = null },
-                    enabled = playlistName.isNotBlank()
-                ) { Text("Crear y guardar") }
-            },
-            dismissButton = {
-                TextButton(onClick = { playlistTrack = null }) { Text("Cancelar") }
-            }
-        )
-    }
+    MusicPlaylistPickerSheet(playlistTrack, trackActions, dismissOnAdd = true) { playlistTrack = null }
 }
 
 @Composable
@@ -644,7 +679,7 @@ private fun CategoryFilterChips(
         contentPadding = PaddingValues(horizontal = 20.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        items(MusicSearchCategory.entries.toTypedArray(), key = { it.name }) { category ->
+        items(MusicSearchCategory.entries.filterNot { it == MusicSearchCategory.PLAYLISTS }, key = { it.name }) { category ->
             val isSelected = category == selected
             Box(
                 modifier = Modifier
@@ -681,15 +716,21 @@ private fun MusicDiscoverRow(
     onPlaylist: () -> Unit,
     onNext: () -> Unit,
     onEnd: () -> Unit,
-    onDownload: () -> Unit
+    onDownload: () -> Unit,
+    modifier: Modifier = Modifier,
+    redesigned: Boolean = false
 ) {
-    var menu by remember { mutableStateOf(false) }
+    var showActions by remember { mutableStateOf(false) }
+    val accent = if (redesigned) DiscoverAccent else DiscoverPink
+    val muted = if (redesigned) DiscoverMuted else DiscoverTextSecondary
+    val rowFont = if (redesigned) ChatFont else null
 
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clickable(enabled = !queuePicker || !alreadyQueued, onClick = onPlay)
-            .padding(horizontal = 20.dp, vertical = 6.dp)
+            .padding(start = 20.dp, end = if (redesigned) 2.dp else 20.dp, top = if (redesigned) 8.dp else 6.dp,
+                bottom = if (redesigned) 8.dp else 6.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -697,10 +738,11 @@ private fun MusicDiscoverRow(
         ) {
             Box(
                 modifier = Modifier
-                    .size(56.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .size(if (redesigned) 52.dp else 56.dp)
+                    .clip(RoundedCornerShape(if (redesigned) 14.dp else 12.dp))
                     .background(
                         if (isCurrentTrack) Brush.verticalGradient(DiscoverEqualizerBg)
+                        else if (redesigned) discoverCoverBrush(track.id)
                         else Brush.verticalGradient(listOf(Color(0xFF1E2238), Color(0xFF16192E)))
                     ),
                 contentAlignment = Alignment.Center
@@ -724,7 +766,7 @@ private fun MusicDiscoverRow(
                             modifier = Modifier.fillMaxSize(),
                             contentScale = ContentScale.Crop
                         )
-                    } else {
+                    } else if (!redesigned) {
                         Icon(
                             imageVector = Icons.Default.MusicNote,
                             contentDescription = null,
@@ -737,16 +779,19 @@ private fun MusicDiscoverRow(
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(start = 14.dp),
+                    .padding(start = if (redesigned) 12.dp else 14.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Text(
                     text = track.name,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    color = if (isCurrentTrack) DiscoverPink else Color.White,
-                    fontWeight = if (isCurrentTrack) FontWeight.Bold else FontWeight.SemiBold,
-                    fontSize = 15.sp
+                    color = if (isCurrentTrack) accent else Color.White,
+                    fontFamily = rowFont,
+                    fontWeight = if (redesigned || isCurrentTrack) FontWeight.Bold else FontWeight.SemiBold,
+                    fontSize = 15.sp,
+                    lineHeight = if (redesigned) 20.sp else TextUnit.Unspecified,
+                    letterSpacing = if (redesigned) (-0.2).sp else TextUnit.Unspecified
                 )
                 val duration = track.durationSeconds.takeIf { it > 0 }?.let {
                     "${it / 60}:${(it % 60).toString().padStart(2, '0')}"
@@ -756,26 +801,38 @@ private fun MusicDiscoverRow(
                 } else {
                     listOfNotNull(track.artist.takeIf { it.isNotBlank() }, duration).joinToString(" · ")
                 }
-                Text(
-                    text = subtitle,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    color = if (isCurrentTrack) DiscoverPink.copy(alpha = 0.85f) else DiscoverTextSecondary,
-                    fontSize = 13.sp
-                )
-                if (downloaded) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = subtitle,
+                        modifier = Modifier.weight(1f, fill = false),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        color = if (isCurrentTrack) accent.copy(alpha = 0.85f) else muted,
+                        fontFamily = rowFont,
+                        fontWeight = if (redesigned) FontWeight.Medium else null,
+                        fontSize = 13.sp,
+                        lineHeight = if (redesigned) 17.sp else TextUnit.Unspecified,
+                        letterSpacing = if (redesigned) 0.sp else TextUnit.Unspecified
+                    )
+                    if (redesigned && downloaded) {
+                        Icon(Icons.Default.CheckCircleOutline, null, Modifier.size(14.dp), tint = accent)
+                        Text("Sin conexión", color = accent, fontFamily = rowFont, fontSize = 13.sp,
+                            lineHeight = 17.sp, letterSpacing = 0.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
+                }
+                if (downloaded && !redesigned) {
                     Text(
                         text = "Disponible sin conexión",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary
                     )
-                } else if (download is MediaDownloadState.Error) {
+                } else if (!downloaded && download is MediaDownloadState.Error) {
                     Text(
                         text = "Descarga fallida · Reintenta en Opciones",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.error
                     )
-                } else if (download is MediaDownloadState.Queued) {
+                } else if (!downloaded && download is MediaDownloadState.Queued) {
                     Text(
                         text = "Descarga en cola",
                         style = MaterialTheme.typography.labelSmall,
@@ -789,51 +846,12 @@ private fun MusicDiscoverRow(
                     Icon(if (alreadyQueued) Icons.Default.Check else Icons.Default.AddToQueue,
                         if (alreadyQueued) "En la cola" else "Añadir ${track.name} a la cola", tint = DiscoverTextSecondary)
                 }
-            } else Box {
-                IconButton(onClick = { menu = true }) {
+            } else {
+                IconButton(onClick = { showActions = true }) {
                     Icon(
                         imageVector = Icons.Default.MoreVert,
                         contentDescription = "Opciones de ${track.name}",
-                        tint = DiscoverTextSecondary
-                    )
-                }
-                DropdownMenu(
-                    expanded = menu,
-                    onDismissRequest = { menu = false }
-                ) {
-                    DropdownMenuItem(
-                        text = { Text(if (favorite) "Quitar de favoritas" else "Guardar en favoritas") },
-                        enabled = !saving,
-                        leadingIcon = {
-                            Icon(
-                                if (favorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                                contentDescription = null,
-                                tint = if (favorite) DiscoverPink else MaterialTheme.colorScheme.onSurface
-                            )
-                        },
-                        onClick = { menu = false; onFavorite() }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Guardar en una lista") },
-                        enabled = !saving,
-                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, null) },
-                        onClick = { menu = false; onPlaylist() }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Reproducir después") },
-                        leadingIcon = { Icon(Icons.Default.QueuePlayNext, null) },
-                        onClick = { menu = false; onNext() }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Agregar al final de la cola") },
-                        leadingIcon = { Icon(Icons.Default.AddToQueue, null) },
-                        onClick = { menu = false; onEnd() }
-                    )
-                    DropdownMenuItem(
-                        text = { Text(if (downloaded) "Descargada" else "Descargar sin conexión") },
-                        enabled = !downloaded && download !is MediaDownloadState.Downloading && download !is MediaDownloadState.Queued,
-                        leadingIcon = { Icon(Icons.Default.Download, null) },
-                        onClick = { menu = false; onDownload() }
+                        tint = muted
                     )
                 }
             }
@@ -844,9 +862,14 @@ private fun MusicDiscoverRow(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 4.dp),
-                color = DiscoverPink
+                color = accent
             )
         }
+    }
+    if (showActions && !queuePicker) {
+        PlaylistTrackActionsSheet(track, favorite, downloaded, download,
+            onNext = onNext, onEnd = onEnd, onFavorite = onFavorite, onAdd = onPlaylist, onDownload = onDownload,
+            searchResult = true, saving = saving, onDismiss = { showActions = false })
     }
 }
 

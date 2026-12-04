@@ -1,6 +1,7 @@
 package com.ronaldcolocho.taskly.data.repository
 
 import com.google.firebase.firestore.DocumentReference
+import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.Transaction
@@ -15,9 +16,7 @@ import java.util.UUID
 internal suspend fun copySharedPlaylist(
     firestore: FirebaseFirestore, target: DocumentReference, source: DocumentReference, uid: String, shareId: String
 ) {
-    fun com.google.firebase.firestore.DocumentSnapshot.complete() = exists() &&
-        getBoolean("copyInProgress") != true && getString("sharedOwnerId").isNullOrBlank()
-    if (target.get(Source.SERVER).await().complete()) return
+    if (target.get(Source.SERVER).await().isCompletePlaylistCopy()) return
     val original = source.get(Source.SERVER).await()
     check(original.exists() && original.getString("shareId") == shareId) { "La lista ya no está disponible." }
     val songs = source.collection("tracks").get(Source.SERVER).await().documents.associate { document ->
@@ -26,16 +25,30 @@ internal suspend fun copySharedPlaylist(
         data["mediaId"] = id
         trackDocumentId(id) to data
     }
-    val attempt = UUID.randomUUID().toString()
     val metadata = mapOf("userId" to uid, "name" to original.getString("name").orEmpty(),
         "coverUrl" to original.getString("coverUrl").orEmpty(), "songCount" to songs.size,
         "createdAt" to System.currentTimeMillis(), "updatedAt" to System.currentTimeMillis(),
-        "copiedFromShareId" to shareId)
+        "copiedFromShareId" to shareId) +
+        ((original.get("coverColor") as? String)?.let { mapOf("coverColor" to it) } ?: emptyMap())
+    copyPlaylistSnapshot(firestore, target, metadata, songs,
+        draftFields = mapOf("sharedOwnerId" to source.parent.parent!!.id, "sharedPlaylistId" to source.id))
+}
+
+internal fun DocumentSnapshot.isCompletePlaylistCopy() = exists() &&
+    getBoolean("copyInProgress") != true && getString("sharedOwnerId").isNullOrBlank()
+
+internal suspend fun copyPlaylistSnapshot(
+    firestore: FirebaseFirestore,
+    target: DocumentReference,
+    metadata: Map<String, Any>,
+    songs: Map<String, Map<String, Any?>>,
+    draftFields: Map<String, Any> = emptyMap()
+) {
+    val attempt = UUID.randomUUID().toString()
     val claimed = firestore.runTransaction { tx ->
         val existing = tx.get(target)
-        if (existing.complete()) false else {
-            tx.set(target, metadata + mapOf("copyInProgress" to true, "copyAttempt" to attempt,
-                "sharedOwnerId" to source.parent.parent!!.id, "sharedPlaylistId" to source.id,
+        if (existing.isCompletePlaylistCopy()) false else {
+            tx.set(target, metadata + draftFields + mapOf("copyInProgress" to true, "copyAttempt" to attempt,
                 "createdAt" to (existing.getLong("createdAt") ?: metadata.getValue("createdAt"))))
             true
         }
@@ -53,7 +66,7 @@ internal suspend fun copySharedPlaylist(
                 val listener = target.addSnapshotListener { snapshot, error ->
                     if (error != null) close(error)
                     else if (snapshot?.exists() == false) close(IllegalStateException("La copia fue eliminada."))
-                    else if (snapshot?.complete() == true) trySend(true)
+                    else if (snapshot?.isCompletePlaylistCopy() == true) trySend(true)
                 }
                 awaitClose { listener.remove() }
             }.first()

@@ -14,11 +14,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ronaldcolocho.taskly.audio.AudioTrack
+import com.ronaldcolocho.taskly.audio.DjTheme
 import com.ronaldcolocho.taskly.domain.model.*
 import java.util.Locale
 
-internal fun MusicTrack.toAudioTrack(playlistId: String? = null) = AudioTrack(
-    id, url, name, sourceMessageId, durationSeconds, thumbnailUrl, playlistId, artist, sourceChannel = sourceChannel
+internal fun MusicTrack.toAudioTrack(playlistId: String? = null, djTheme: DjTheme? = null) = AudioTrack(
+    id, url, name, sourceMessageId, durationSeconds, thumbnailUrl, playlistId, artist, sourceChannel = sourceChannel,
+    musicContent = true, djThemeKey = djTheme?.name.orEmpty()
 )
 
 internal fun formatMusicBytes(bytes: Long): String = when {

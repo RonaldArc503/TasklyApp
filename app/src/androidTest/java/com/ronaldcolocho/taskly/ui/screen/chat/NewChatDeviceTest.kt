@@ -61,7 +61,8 @@ import com.ronaldcolocho.taskly.domain.usecase.profile.GetCurrentUserIdUseCase
 import com.ronaldcolocho.taskly.domain.usecase.GetDeletedMessageIdsUseCase
 import com.ronaldcolocho.taskly.ui.screen.chatinfo.ChatInfoScreen
 import com.ronaldcolocho.taskly.ui.screen.chatinfo.ChatInfoViewModel
-import com.ronaldcolocho.taskly.ui.navigation.OutlinedMainBottomBar
+import com.ronaldcolocho.taskly.ui.navigation.MainBottomBar
+import com.ronaldcolocho.taskly.ui.screen.home.DarkHomeColors
 import com.ronaldcolocho.taskly.ui.navigation.Route
 import com.ronaldcolocho.taskly.ui.theme.ChatColorScheme
 import com.ronaldcolocho.taskly.ui.theme.ChatTypography
@@ -140,7 +141,7 @@ class NewChatDeviceTest {
                                 val nav = rememberNavController()
                                 val entry by nav.currentBackStackEntryAsState()
                                 Scaffold(bottomBar = {
-                                    if (entry?.destination?.route == "list") OutlinedMainBottomBar(Route.ChatList) {}
+                                    if (entry?.destination?.route == "list") MainBottomBar(Route.ChatList, DarkHomeColors) {}
                                 }) { insets ->
                                     CompositionLocalProvider(LocalActivityResultRegistryOwner provides picker) {
                                     Box(Modifier.fillMaxSize().padding(insets).consumeWindowInsets(insets).imePadding()) {

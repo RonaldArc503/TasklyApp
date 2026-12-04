@@ -16,6 +16,8 @@ internal fun AudioTrack.toPlaybackMediaItem(uri: Uri = Uri.parse(url)): MediaIte
             putInt("durationSeconds", durationSeconds)
             putString("sourceChannel", sourceChannel)
             putBoolean("relatedAutoplay", relatedAutoplay && playlistId == null)
+            putBoolean("musicContent", musicContent)
+            putString("djThemeKey", djThemeKey)
         }).build()).build()
 
 internal fun MediaItem.toAudioTrack(known: AudioTrack? = null): AudioTrack {
@@ -30,5 +32,32 @@ internal fun MediaItem.toAudioTrack(known: AudioTrack? = null): AudioTrack {
         if (ownMetadata) extras?.getString("playlistId") else known?.playlistId,
         metadata.artist?.toString() ?: known?.artist.orEmpty(),
         extras?.getBoolean("relatedAutoplay", known?.relatedAutoplay ?: false) ?: known?.relatedAutoplay ?: false,
-        extras?.getString("sourceChannel") ?: known?.sourceChannel.orEmpty())
+        extras?.getString("sourceChannel") ?: known?.sourceChannel.orEmpty(),
+        extras?.getBoolean("musicContent", known?.musicContent ?: false) ?: known?.musicContent ?: false,
+        extras?.getString("djThemeKey") ?: known?.djThemeKey.orEmpty())
+}
+
+private const val DJ_VOICE_PREFIX = "taskly-dj:"
+
+internal val MediaItem.isDjVoice: Boolean get() = mediaId.startsWith(DJ_VOICE_PREFIX)
+
+internal fun DjClip.toMediaItem(): MediaItem = MediaItem.Builder()
+    .setMediaId("$DJ_VOICE_PREFIX$file")
+    .setUri("asset:///dj/$file")
+    .setMediaMetadata(MediaMetadata.Builder().setTitle("DJ de Taskly").build())
+    .build()
+
+internal fun androidx.media3.common.Player.songIndex(
+    from: Int, forward: Boolean, repeat: Int = repeatMode
+): Int {
+    val timeline = currentTimeline
+    if (timeline.isEmpty || from !in 0 until mediaItemCount) return -1
+    var index = from
+    repeat(mediaItemCount) {
+        index = if (forward) timeline.getNextWindowIndex(index, repeat, shuffleModeEnabled)
+        else timeline.getPreviousWindowIndex(index, repeat, shuffleModeEnabled)
+        if (index !in 0 until mediaItemCount) return -1
+        if (!getMediaItemAt(index).isDjVoice) return index
+    }
+    return -1
 }

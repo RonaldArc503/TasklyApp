@@ -53,7 +53,16 @@ android {
         compose = true
         buildConfig = true
     }
+    sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/djAssets"))
 }
+
+val prepareDjAssets by tasks.registering(Sync::class) {
+    into(layout.buildDirectory.dir("generated/djAssets/dj"))
+    from(rootProject.layout.projectDirectory.dir("audios_dj")) {
+        include("dj_*.mp3")
+    }
+}
+tasks.named("preBuild") { dependsOn(prepareDjAssets) }
 
 dependencies {
     implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.26.5")

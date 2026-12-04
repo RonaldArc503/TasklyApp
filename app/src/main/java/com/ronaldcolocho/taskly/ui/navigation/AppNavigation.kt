@@ -12,12 +12,6 @@ import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.ui.unit.dp
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ChatBubble
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.List
-import androidx.compose.material.icons.filled.Notifications
-import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -30,7 +24,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -38,7 +31,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -57,6 +49,9 @@ import com.ronaldcolocho.taskly.ui.screen.chat.ChatScreen
 import com.ronaldcolocho.taskly.ui.screen.chat.rememberAudioPlayerController
 import com.ronaldcolocho.taskly.ui.screen.chat.rememberMediaDownloadManager
 import com.ronaldcolocho.taskly.ui.screen.home.HomeScreen
+import com.ronaldcolocho.taskly.ui.screen.home.HomeViewModel
+import com.ronaldcolocho.taskly.ui.screen.home.DarkHomeColors
+import com.ronaldcolocho.taskly.ui.screen.home.LightHomeColors
 import com.ronaldcolocho.taskly.ui.screen.home.NetworkViewModel
 import com.ronaldcolocho.taskly.ui.screen.home.PresenceViewModel
 import com.ronaldcolocho.taskly.ui.screen.profile.AdjustProfilePhotoScreen
@@ -78,8 +73,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 sealed class Route(val route: String, val navigationRoute: String = route) {
     object Auth : Route("auth")
     object Home : Route("home")
-    object Tasks : Route("tasks?tab={tab}", navigationRoute = "tasks") {
-        fun createRoute(status: TaskStatus) = "tasks?tab=${status.name}"
+    object Tasks : Route("tasks?tab={tab}&newTask={newTask}", navigationRoute = "tasks") {
+        fun createRoute(status: TaskStatus, newTask: Boolean = false) =
+            "tasks?tab=${status.name}&newTask=$newTask"
     }
     object ChatList : Route("chat_list")
     object ChatDetail : Route("chat/{convId}?messageId={messageId}&focusSaved={focusSaved}") {
@@ -103,7 +99,9 @@ sealed class Route(val route: String, val navigationRoute: String = route) {
     object ChatInfo : Route("chat_info/{convId}?media={media}") {
         fun createRoute(convId: String, media: Boolean = false) = "chat_info/${android.net.Uri.encode(convId)}?media=$media"
     }
-    object Reminders : Route("reminders")
+    object Reminders : Route("reminders?reminderId={reminderId}", navigationRoute = "reminders") {
+        fun createRoute(id: String) = "reminders?reminderId=${android.net.Uri.encode(id)}"
+    }
     object ReminderEditor : Route("reminders/editor?reminderId={reminderId}") {
         fun createRoute(id: String? = null) =
             "reminders/editor" + id?.let { "?reminderId=${android.net.Uri.encode(it)}" }.orEmpty()
@@ -211,13 +209,13 @@ private fun MainScaffold(
         }
     }
 
-    val isBottomBarVisible = currentDestination?.route in listOf(
-        Route.Home.route, Route.Tasks.route, Route.ChatList.route, Route.Reminders.route, Route.Profile.route
-    )
-    val isMusicBrowseRoute = currentDestination?.route in listOf(Route.Music.route, Route.MusicPlaylist.route)
+    val mainTab = mainTabFor(currentDestination?.route)
+    val isMusicBrowseRoute = currentDestination?.route in listOf(Route.Music.route, Route.MusicPlaylist.route,
+        MusicCatalogNavigation.mood, MusicCatalogNavigation.detail)
     val musicRootEntry = when (currentDestination?.route) {
         Route.Music.route -> navBackStackEntry
-        Route.MusicPlaylist.route -> runCatching { navController.getBackStackEntry(Route.Music.route) }.getOrNull()
+        Route.MusicPlaylist.route, MusicCatalogNavigation.mood, MusicCatalogNavigation.detail ->
+            runCatching { navController.getBackStackEntry(Route.Music.route) }.getOrNull()
         else -> null
     }
     val musicSectionFlow = remember(musicRootEntry) {
@@ -246,22 +244,23 @@ private fun MainScaffold(
             restoreState = true
         }
     }
-    val navigateToTaskTab: (TaskStatus) -> Unit = { status ->
-        navController.navigate(Route.Tasks.createRoute(status)) {
+    val openPendingTasks: (Boolean) -> Unit = { newTask ->
+        navController.navigate(Route.Tasks.createRoute(TaskStatus.TODO, newTask)) {
             popUpTo(navController.graph.findStartDestination().id) { saveState = true }
             launchSingleTop = true
         }
     }
 
+    val isHome = mainTab == Route.Home
     val isChatRoute = currentDestination?.route?.startsWith("chat") == true
-    val isProfile = currentDestination?.route == Route.Profile.route
-    val isReminders = currentDestination?.route == Route.Reminders.route
     val usesProfileColors = currentDestination?.route in listOf(
         Route.Profile.route, Route.EditProfile.route, Route.AdjustProfilePhoto.route, Route.Settings.route,
         Route.Reminders.route, Route.ReminderEditor.route
     )
     val baseColors = MaterialTheme.colorScheme
+    val homeColors = if (baseColors.background.luminance() < 0.5f) DarkHomeColors else LightHomeColors
     val activeColorScheme = when {
+        isHome -> baseColors.copy(background = homeColors.background)
         isChatRoute -> ChatColorScheme
         usesProfileColors && baseColors.background.luminance() < 0.5f -> ProfileDarkColors
         else -> baseColors
@@ -295,30 +294,13 @@ private fun MainScaffold(
                     onOpenPlayer = { navController.navigate(Route.MusicPlayer.createRoute("Música")) },
                     playlistDetail = currentDestination?.route == Route.MusicPlaylist.route
                 )
-            } else if (isChatList) {
-                OutlinedMainBottomBar(Route.ChatList, navigateToTopLevel)
-            } else if (isProfile) {
-                OutlinedMainBottomBar(Route.Profile, navigateToTopLevel)
-            } else if (isReminders) {
-                OutlinedMainBottomBar(Route.Reminders, navigateToTopLevel)
-            } else if (isBottomBarVisible) {
-                NavigationBar {
-                    val items = listOf(
-                        Triple(Route.Home, "Inicio", Icons.Filled.Home),
-                        Triple(Route.Tasks, "Tareas", Icons.Filled.List),
-                        Triple(Route.ChatList, "Chat", Icons.Filled.ChatBubble),
-                        Triple(Route.Reminders, "Avisos", Icons.Filled.Notifications),
-                        Triple(Route.Profile, "Perfil", Icons.Filled.Person)
-                    )
-                    items.forEach { (routeObj, label, icon) ->
-                        NavigationBarItem(
-                            icon = { Icon(imageVector = icon as ImageVector, contentDescription = label) },
-                            label = { Text(label) },
-                            selected = currentDestination?.hierarchy?.any { it.route == routeObj.route } == true,
-                            onClick = { navigateToTopLevel(routeObj) }
-                        )
-                    }
+            } else if (mainTab != null) {
+                val graphEntry = remember(navController, navBackStackEntry) {
+                    navController.getBackStackEntry(navController.graph.id)
                 }
+                val homeViewModel: HomeViewModel = hiltViewModel(graphEntry)
+                val activeReminders by homeViewModel.activeReminderCount.collectAsStateWithLifecycle(initialValue = 0)
+                MainBottomBar(mainTab, homeColors, activeReminders, navigateToTopLevel)
             }
         }
     ) { innerPadding ->
@@ -348,21 +330,38 @@ private fun MainScaffold(
                 startDestination = Route.Home.route,
                 modifier = Modifier.weight(1f)
             ) {
-                composable(Route.Home.route) { 
+                composable(Route.Home.route) { entry ->
+                    val graphEntry = remember(navController, entry) {
+                        navController.getBackStackEntry(navController.graph.id)
+                    }
                     HomeScreen(
-                        onNavigateToTasks = { taskStatus ->
-                            taskStatus?.let(navigateToTaskTab) ?: navigateToTopLevel(Route.Tasks)
+                        onOpenTasks = { openPendingTasks(false) },
+                        onNewTask = { openPendingTasks(true) },
+                        onOpenProfile = { navigateToTopLevel(Route.Profile) },
+                        onOpenChatList = { navigateToTopLevel(Route.ChatList) },
+                        onOpenChat = { convId -> navController.navigate(Route.ChatDetail.createRoute(convId)) },
+                        onOpenReminders = { navigateToTopLevel(Route.Reminders) },
+                        onOpenReminder = { id -> navController.navigate(Route.Reminders.createRoute(id)) },
+                        onNewReminder = {
+                            navigateToTopLevel(Route.Reminders)
+                            navController.navigate(Route.ReminderEditor.createRoute())
                         },
-                        onNavigateToProfile = { navigateToTopLevel(Route.Profile) },
-                        onNavigateToChat = { convId -> navController.navigate(Route.ChatDetail.createRoute(convId)) },
-                        onNavigateToReminders = { navigateToTopLevel(Route.Reminders) }
-                    ) 
+                        onOpenMusic = { navController.navigate(Route.Music.route) { launchSingleTop = true } },
+                        colors = homeColors,
+                        viewModel = hiltViewModel(graphEntry)
+                    )
                 }
                 composable(
                     route = Route.Tasks.route,
-                    arguments = listOf(navArgument("tab") { type = NavType.StringType; nullable = true; defaultValue = null })
+                    arguments = listOf(
+                        navArgument("tab") { type = NavType.StringType; nullable = true; defaultValue = null },
+                        navArgument("newTask") { type = NavType.BoolType; defaultValue = false }
+                    )
                 ) { entry ->
-                    TasksScreen(initialTab = entry.arguments?.getString("tab"))
+                    TasksScreen(
+                        initialTab = entry.arguments?.getString("tab"),
+                        focusNewTask = entry.arguments?.getBoolean("newTask") == true
+                    )
                 }
                 composable(Route.ChatList.route) {
                     ChatListScreen(
@@ -577,10 +576,15 @@ private fun MainScaffold(
                         onSectionSelected = selectMusicSection,
                         onNavigateBack = { navController.popBackStack() },
                         onOpenPlaylist = { id -> navController.navigate(Route.MusicPlaylist.createRoute(id)) },
+                        onOpenMood = { navController.navigate(MusicCatalogNavigation.moodRoute(it)) },
+                        onOpenCatalog = { navController.navigate(MusicCatalogNavigation.detailRoute(it)) },
                         onOpenConverter = { navController.navigate(Route.Converter.route) },
                         onOpenPlayer = { name -> navController.navigate(Route.MusicPlayer.createRoute(name)) }
                     )
                 }
+                musicCatalogDestinations(navController, audioController,
+                    onOpenPlayer = { name -> navController.navigate(Route.MusicPlayer.createRoute(name)) },
+                    onOpenCopy = { id -> navController.navigate(Route.MusicPlaylist.createRoute(id)) })
                 composable(
                     Route.MusicPlaylist.route,
                     arguments = listOf(navArgument("playlistId") { type = NavType.StringType })

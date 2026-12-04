@@ -9,14 +9,19 @@ import com.ronaldcolocho.taskly.domain.repository.IMusicRepository
 import com.ronaldcolocho.taskly.domain.usecase.profile.GetCurrentUserIdUseCase
 import dagger.hilt.android.lifecycle.HiltViewModel
 import com.ronaldcolocho.taskly.data.repository.SharedMusicPlaylistRepository
+import com.ronaldcolocho.taskly.data.music.OnlineMusicRepository
 import com.ronaldcolocho.taskly.domain.model.MusicPlaylistLink
 import com.ronaldcolocho.taskly.domain.model.selectMusicPlaylist
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -27,6 +32,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 @HiltViewModel
@@ -40,8 +46,35 @@ class MusicViewModel @Inject constructor(
     val playlists = userId?.let { musicRepository.observePlaylists(it) }
         ?.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
         ?: MutableStateFlow(emptyList())
+    private val playlistCollages = mutableMapOf<String, Pair<MusicPlaylist, List<String>>>()
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
+    internal val homeFavorites = userId?.let { uid ->
+        musicRepository.observeFavorites(uid)
+            .catch { emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    } ?: MutableStateFlow(emptyList<MusicTrack>())
+    val favoritesPlaylist = userId?.let { uid ->
+        musicRepository.observeFavorites(uid)
+            .map { MusicPlaylist.favorites(uid, it.size) }
+            .catch { _error.value = "No se pudieron cargar los favoritos." }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), MusicPlaylist.favorites(uid))
+    } ?: MutableStateFlow<MusicPlaylist?>(null)
+
+    internal fun playlistCollage(playlist: MusicPlaylist): Flow<List<String>> = flow {
+        val uid = userId ?: return@flow
+        if (playlist.isFavorites || playlist.coverUrl.isNotBlank()) return@flow
+        val cached = playlistCollages[playlist.id]
+        if (cached?.first == playlist) {
+            emit(cached.second)
+        } else {
+            val covers = musicRepository.loadPlaylistCollage(
+                playlist.sharedOwnerId.ifBlank { uid }, playlist.sharedPlaylistId.ifBlank { playlist.id }
+            )
+            playlistCollages[playlist.id] = playlist to covers
+            emit(covers)
+        }
+    }.catch { emit(emptyList()) }
 
     fun createPlaylist(name: String, onCreated: (String) -> Unit) {
         val uid = userId ?: return
@@ -56,11 +89,44 @@ class MusicViewModel @Inject constructor(
 
     fun renamePlaylist(id: String, name: String) {
         val uid = userId ?: return
+        if (id == MusicPlaylist.FAVORITES_ID) return
         viewModelScope.launch { musicRepository.renamePlaylist(uid, id, name).onFailure { _error.value = it.message ?: "No se pudo renombrar la lista." } }
     }
     fun deletePlaylist(id: String) {
         val uid = userId ?: return
+        if (id == MusicPlaylist.FAVORITES_ID) return
         viewModelScope.launch { musicRepository.deletePlaylist(uid, id).onFailure { _error.value = it.message ?: "No se pudo eliminar la lista." } }
+    }
+}
+
+@HiltViewModel
+class MusicHomeMixViewModel @Inject constructor(private val onlineMusic: OnlineMusicRepository) : ViewModel() {
+    private val _mix = MutableStateFlow<MusicHomeMix?>(null)
+    internal val mix = _mix.asStateFlow()
+
+    internal fun load(seed: MusicTrack) {
+        // Keep the mix stable when playing a recommendation updates the listening history.
+        if (_mix.value == null) request(seed)
+    }
+
+    internal fun retry() {
+        _mix.value?.takeIf { it.failed }?.let { request(it.seed) }
+    }
+
+    private fun request(seed: MusicTrack) {
+        _mix.value = MusicHomeMix(seed)
+        viewModelScope.launch {
+            try {
+                val tracks = withContext(Dispatchers.IO) {
+                    musicHomeMixTracks(seed, onlineMusic.related(seed.url))
+                }
+                _mix.value = MusicHomeMix(seed, tracks, loading = false)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                _mix.value = MusicHomeMix(seed, loading = false, failed = true)
+            }
+        }
     }
 }
 
@@ -74,12 +140,18 @@ class PlaylistDetailViewModel @Inject constructor(
 ) : ViewModel() {
     private val userId = getCurrentUserIdUseCase()
     private val playlistId: String = checkNotNull(savedStateHandle["playlistId"])
+    private val isFavoritesPlaylist = playlistId == MusicPlaylist.FAVORITES_ID
     val selectedPlaylistId: String get() = selectedPlaylist.value?.id ?: playlistId
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
     private val _downloadedTracks = MutableStateFlow<List<MusicTrack>>(emptyList())
     val downloadedTracks: StateFlow<List<MusicTrack>> = _downloadedTracks.asStateFlow()
-    val playlists = userId?.let { musicRepository.observePlaylists(it) }
+    private val favoriteTracks = userId?.takeIf { isFavoritesPlaylist }?.let { uid ->
+        musicRepository.observeFavorites(uid)
+            .catch { _error.value = "No se pudieron cargar los favoritos."; emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    }
+    val playlists = userId?.takeUnless { isFavoritesPlaylist }?.let { musicRepository.observePlaylists(it) }
         ?.catch { _error.value = "No se pudieron cargar las listas."; emit(emptyList()) }
         ?.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
         ?: MutableStateFlow(emptyList())
@@ -93,11 +165,14 @@ class PlaylistDetailViewModel @Inject constructor(
                 .onEach { if (it == null) _error.value = sharedUnavailable }
                 .catch { _error.value = sharedUnavailable; emit(null) }
         }
-    val selectedPlaylist = combine(playlists, sharedPreview) { owned, original ->
+    val selectedPlaylist = (if (favoriteTracks != null && userId != null) {
+        favoriteTracks.map { MusicPlaylist.favorites(userId, it.size) }
+    } else combine(playlists, sharedPreview) { owned, original ->
         selectMusicPlaylist(owned, original, userId, playlistId)
-    }.onEach { if (it?.editable == true && _error.value == sharedUnavailable) _error.value = null }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
-    val tracks = selectedPlaylist.distinctUntilChanged { old, new ->
+    }).onEach { if (it?.editable == true && _error.value == sharedUnavailable) _error.value = null }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000),
+            userId?.takeIf { isFavoritesPlaylist }?.let { MusicPlaylist.favorites(it) })
+    val tracks = favoriteTracks ?: selectedPlaylist.distinctUntilChanged { old, new ->
         old?.sharedOwnerId == new?.sharedOwnerId && old?.sharedPlaylistId == new?.sharedPlaylistId && old?.id == new?.id
     }.flatMapLatest { list ->
         if (list == null || userId == null) flowOf(emptyList())
@@ -118,7 +193,7 @@ class PlaylistDetailViewModel @Inject constructor(
     fun clearNotice() { _notice.value = null }
 
     init {
-        viewModelScope.launch {
+        if (!isFavoritesPlaylist) viewModelScope.launch {
             playlists.map { lists -> lists.firstOrNull { it.id == playlistId && !it.editable } }
                 .filterNotNull().take(1).collect { copyShared(it) }
         }
@@ -129,7 +204,7 @@ class PlaylistDetailViewModel @Inject constructor(
     }
     private fun copyShared(list: MusicPlaylist) {
         val uid = userId ?: return
-        if (_saving.value) return
+        if (list.isFavorites || _saving.value) return
         _saving.value = true
         viewModelScope.launch {
             try { shared.save(uid, list); _notice.value = "Guardada en mi biblioteca" }

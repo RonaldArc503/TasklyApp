@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.ParcelFileDescriptor
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.*
@@ -22,7 +23,13 @@ import com.ronaldcolocho.taskly.data.repository.*
 import com.ronaldcolocho.taskly.domain.model.LyricsLookup
 import com.ronaldcolocho.taskly.domain.model.MediaKind
 import com.ronaldcolocho.taskly.domain.model.SongLyrics
+import com.ronaldcolocho.taskly.domain.usecase.profile.GetCurrentUserIdUseCase
+import com.ronaldcolocho.taskly.di.MediaEntryPoint
+import dagger.hilt.android.EntryPointAccessors
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import com.ronaldcolocho.taskly.ui.theme.TasklyTheme
@@ -40,6 +47,7 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 /** Uses local PCM audio and fictional lyrics; never writes to production Firestore. */
 @RunWith(AndroidJUnit4::class)
@@ -126,6 +134,7 @@ class MusicLyricsDeviceTest {
                 lateinit var favorites: MusicPlayerFavoritesViewModel
                 val favoriteRepository = PlayerFavoritesTestRepository()
                 val favoriteAccount = kotlinx.coroutines.flow.MutableStateFlow<String?>("test-user")
+                val showPlaylist = mutableStateOf(false)
                 lateinit var media: MediaCacheRepositoryImpl
                 val busyCalls = AtomicInteger()
                 val persistentBusyCalls = AtomicInteger()
@@ -193,9 +202,25 @@ class MusicLyricsDeviceTest {
                     activity.viewModelStore.put("lyrics-ui-test", lyrics)
                     favorites = MusicPlayerFavoritesViewModel(favoriteRepository, favoriteAccount, favoriteAccount.value)
                     activity.viewModelStore.put("favorites-ui-test", favorites)
+                    val firestore = FirebaseFirestore.getInstance()
+                    val playlist = PlaylistDetailViewModel(
+                        SavedStateHandle(mapOf("playlistId" to "sleep-timer-test")),
+                        favoriteRepository,
+                        SharedMusicPlaylistRepository(firestore),
+                        GetCurrentUserIdUseCase(ProfileRepositoryImpl(FirebaseAuth.getInstance(), firestore))
+                    )
+                    activity.viewModelStore.put("sleep-timer-playlist-test", playlist)
                     controller!!.updatePlaylist(queue)
                     controller!!.playWithQueue(first)
-                    activity.setContent { TasklyTheme { MusicPlayerScreen(controller!!, lyricsViewModel = lyrics, favoritesViewModel = favorites) } }
+                    activity.setContent {
+                        TasklyTheme {
+                            if (showPlaylist.value) {
+                                MareaPlaylistScreen(controller!!, { showPlaylist.value = false }, viewModel = playlist)
+                            } else {
+                                MusicPlayerScreen(controller!!, lyricsViewModel = lyrics, favoritesViewModel = favorites)
+                            }
+                        }
+                    }
                 }
                 compose.waitUntil(15_000) { controller!!.state.value.currentTrack?.id == first.id }
                 compose.onNodeWithTag("music_visual_stage").assertExists()
@@ -247,6 +272,30 @@ class MusicLyricsDeviceTest {
                 timer.performClick().assert(hasStateDescription("Apagado"))
                 assertNull(controller!!.state.value.sleepTimerEndAt)
                 assertNull(controller!!.state.value.sleepTimerDurationMs)
+
+                compose.runOnIdle { controller!!.startSleepTimer(29 * 60_000L + 3_000L) }
+                timer.assert(hasStateDescription("30 min"))
+                compose.waitUntil(5_000) {
+                    compose.onAllNodes(hasStateDescription("29 min")).fetchSemanticsNodes().isNotEmpty()
+                }
+                compose.runOnIdle { showPlaylist.value = true }
+                timer.assert(hasStateDescription("29 min")).assertIsDisplayed()
+                compose.runOnIdle { controller!!.startSleepTimer(28 * 60_000L + 3_000L) }
+                compose.waitUntil(5_000) {
+                    compose.onAllNodes(hasStateDescription("28 min")).fetchSemanticsNodes().isNotEmpty()
+                }
+                compose.onNodeWithContentDescription("Volver").performClick()
+                timer.assert(hasStateDescription("28 min")).assertIsDisplayed()
+                assertTrue(controller!!.state.value.playing)
+                compose.runOnIdle { controller!!.startSleepTimer(1_000L) }
+                compose.waitUntil(5_000) {
+                    val state = controller!!.state.value
+                    state.sleepTimerEndAt == null && !state.playing
+                }
+                timer.assert(hasStateDescription("Apagado"))
+                compose.runOnIdle { controller!!.toggleCurrent() }
+                compose.waitUntil(5_000) { controller!!.state.value.playing }
+
                 compose.waitUntil(15_000) { lyrics.state.value.result is LyricsLookup.Found }
                 compose.runOnIdle { controller!!.seek(11_000) }
                 compose.waitUntil(10_000) { controller!!.state.value.currentTimeMs in 11_000..14_000 }
@@ -257,14 +306,12 @@ class MusicLyricsDeviceTest {
                     }
                 }
                 compose.runOnIdle { controller!!.seek(0) }
-                compose.onNodeWithContentDescription("Opciones de canción").performClick()
-                compose.onNodeWithText("Agregar a lista").assertExists()
-                compose.waitUntil(5000) {
-                    compose.onAllNodesWithText("Disponible sin conexión").fetchSemanticsNodes().isNotEmpty()
-                }
-                compose.onNodeWithText("Disponible sin conexión").assertIsNotEnabled()
+                compose.onNodeWithContentDescription("Agregar a lista").performClick()
+                compose.onNodeWithTag("playlist_picker_submit").assertExists()
+                compose.onNodeWithText("Disponible sin conexión").assertDoesNotExist()
+                compose.onNodeWithText("Descargar sin conexión").assertDoesNotExist()
                 instrumentation.uiAutomation.takeScreenshot().let { bitmap ->
-                    File(context.getExternalFilesDir(null), "music-track-menu-test.png").outputStream().use {
+                    File(context.getExternalFilesDir(null), "music-playlist-picker-test.png").outputStream().use {
                         bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
                     }
                 }
@@ -470,6 +517,115 @@ class MusicLyricsDeviceTest {
                 else remove("player_show_animation_cover")
             }.commit()
             shell("settings put global animator_duration_scale ${scale.takeIf { it.toFloatOrNull() != null } ?: "1"}")
+        }
+    }
+
+    @Test fun djHandoffFadesTheSongDetailsAndKeepsMareaAtTheSameSize() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        if (android.os.Build.VERSION.SDK_INT >= 33) instrumentation.uiAutomation.grantRuntimePermission(
+            context.packageName, android.Manifest.permission.POST_NOTIFICATIONS)
+        for (op in listOf("SCHEDULE_EXACT_ALARM", "USE_FULL_SCREEN_INTENT", "SYSTEM_ALERT_WINDOW"))
+            shell("appops set ${context.packageName} $op allow")
+        val scale = shell("settings get global animator_duration_scale")
+        shell("settings put global animator_duration_scale 1")
+        val controller = EntryPointAccessors.fromApplication(context, MediaEntryPoint::class.java).audioPlayerController()
+        val previousEffect = controller.visualEffect.value
+        val previousCover = controller.showAnimationCover.value
+        val wav = createSilentWav(context)
+        val covers = listOf(android.graphics.Color.RED, android.graphics.Color.BLUE).map { color ->
+            File.createTempFile("dj-marea-", ".png", context.cacheDir).also { cover ->
+                val bitmap = android.graphics.Bitmap.createBitmap(64, 64, android.graphics.Bitmap.Config.ARGB_8888)
+                bitmap.eraseColor(color)
+                cover.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+                bitmap.recycle()
+            }
+        }
+        val songs = listOf("Tema de entrada", "Tema de relevo").mapIndexed { index, title ->
+            AudioTrack("marea-handoff-$index", "https://example.invalid/marea/$index.wav", title, "", 60,
+                thumbnailUrl = android.net.Uri.fromFile(covers[index % covers.size]).toString(),
+                playlistId = "dj-marea-test", artist = "Artista $index", musicContent = true)
+        }
+        val firstB = AtomicReference<AudioPlayerState?>()
+        var collector: Job? = null
+        lateinit var lyrics: MusicLyricsViewModel
+        compose.mainClock.autoAdvance = false
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity ->
+                    val lyricApi = OkHttpClient.Builder().addInterceptor { chain ->
+                        val first = chain.request().url.queryParameter("track_name") == songs[0].name
+                        val body = if (first) """{"id":1,"trackName":"Tema de entrada","artistName":"Artista 0","duration":60,"syncedLyrics":"[00:00]Primera línea de prueba\n[00:40]Última línea de prueba"}""" else "{}"
+                        Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                            .code(if (first) 200 else 404).message("Local fixture")
+                            .body(body.toResponseBody("application/json".toMediaType())).build()
+                    }.build()
+                    lyrics = MusicLyricsViewModel(SavedStateHandle(), controller,
+                        LyricsRepository(lyricApi, File(context.cacheDir, "dj-marea-lyrics-${System.nanoTime()}"),
+                            sourceOrder = listOf(LyricsSource.LRCLIB)),
+                        LyricsTranslator(context))
+                    activity.viewModelStore.put("dj-marea-lyrics", lyrics)
+                    controller.stop()
+                    controller.setTrackResolver { wav }
+                    controller.setVisualEffect(PlayerVisualEffect.MAREA)
+                    controller.setShowAnimationCover(true)
+                    collector = CoroutineScope(Dispatchers.Main.immediate).launch {
+                        controller.state.collect { state ->
+                            if (state.currentTrack?.id == songs[1].id) firstB.compareAndSet(null, state)
+                        }
+                    }
+                    activity.setContent { TasklyTheme { MusicPlayerScreen(controller, lyricsViewModel = lyrics) } }
+                    controller.playDj(songs, songs.first())
+                }
+                compose.waitUntil(10_000) { controller.djState.value.speaking }
+                instrumentation.runOnMainSync { controller.next() }
+                compose.waitUntil(10_000) {
+                    controller.state.value.currentTrack?.id == songs[0].id && controller.state.value.playing &&
+                        controller.djState.value.status == DjStatus.MUSIC
+                }
+                val stage = compose.onNodeWithTag("music_visual_stage")
+                val title = hasAnyAncestor(hasTestTag("music_song_title"))
+                compose.mainClock.advanceTimeBy(800)
+                compose.waitUntil(10_000) { lyrics.state.value.readableLyrics != null }
+                compose.mainClock.advanceTimeBy(400)
+                compose.onNode(title and hasText(songs[0].name)).assertIsDisplayed()
+                compose.onNodeWithTag("music_animation_cover").assertExists()
+                compose.onNodeWithTag("music_lyrics_preview").assertExists()
+                val stageBounds = stage.getUnclippedBoundsInRoot()
+                instrumentation.runOnMainSync { controller.seek(53_000L) }
+                compose.waitUntil(10_000) { controller.state.value.currentTimeMs in 57_000L..59_500L }
+                compose.waitUntil(10_000) { firstB.get() != null }
+                val handoff = requireNotNull(firstB.get())
+                assertEquals(songs[1].artist, handoff.currentTrack?.artist)
+                assertNull(handoff.nextTrack)
+                assertTrue("First published position was ${handoff.currentTimeMs}", handoff.currentTimeMs >= 3_500L)
+                assertTrue(handoff.playing && !handoff.buffering)
+
+                compose.mainClock.advanceTimeBy(145)
+                compose.onNode(title and hasText(songs[0].name)).assertExists()
+                compose.onNode(title and hasText(songs[1].name)).assertExists()
+                compose.onNodeWithText("Preparando audio", substring = true).assertDoesNotExist()
+                assertEquals(stageBounds, stage.getUnclippedBoundsInRoot())
+                compose.mainClock.advanceTimeBy(650)
+                compose.onNodeWithTag("music_lyrics_preview").assertDoesNotExist()
+                compose.onNode(title and hasText(songs[0].name)).assertDoesNotExist()
+                compose.onNode(title and hasText(songs[1].name)).assertIsDisplayed()
+                compose.onNodeWithText(songs[1].artist).assertIsDisplayed()
+                compose.onNodeWithTag("music_animation_cover").assertExists()
+                assertEquals(stageBounds, stage.getUnclippedBoundsInRoot())
+            }
+        } finally {
+            compose.mainClock.autoAdvance = true
+            collector?.cancel()
+            instrumentation.runOnMainSync {
+                controller.stop()
+                controller.setTrackResolver { null }
+                controller.setVisualEffect(previousEffect)
+                controller.setShowAnimationCover(previousCover)
+            }
+            covers.forEach { it.delete() }
+            wav.delete()
+            if (scale == "null") shell("settings delete global animator_duration_scale")
+            else shell("settings put global animator_duration_scale $scale")
         }
     }
 

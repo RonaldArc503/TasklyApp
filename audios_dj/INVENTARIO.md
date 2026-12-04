@@ -9,7 +9,7 @@ Fuente de los guiones. [Plan de voces del DJ](https://chatgpt.com/space/page_dfa
 
 Cada fila conserva el texto exacto de la frase. Los archivos con enlace son MP3 guardados y verificados. Los nombres marcados **Pendiente** corresponden a audios por generar o verificar. La columna **Primera toma** indica el orden del plan.
 
-**Estado.** 240 de 240 archivos verificados.
+**Estado.** 280 de 280 archivos verificados.
 
 ## Bienvenida y arranque
 
@@ -322,3 +322,44 @@ Cada fila conserva el texto exacto de la frase. Los archivos con enlace son MP3 
 | 190 | Cierro la cabina con esta. Gracias por escuchar. | [dj_190_h.mp3](dj_190_h.mp3) · 2,93 s | — |
 | 191 | Nos despedimos con una más. Hasta la próxima. | [dj_191_m.mp3](dj_191_m.mp3) · 3,00 s | — |
 | 192 | Se acabó la tanda, pero queda el coro para el camino. | [dj_192_h.mp3](dj_192_h.mp3) · 3,24 s | — |
+
+## Cuando pasás rápido a la siguiente
+
+La reacción corresponde a un salto manual antes de 20 segundos de canción. Puede salir tras un solo salto si ya pasaron 30 segundos desde la última intervención, o tras dos dentro de 20 segundos si han pasado al menos 8 segundos desde la última voz.
+
+| ID | Frase exacta | Primera toma | Segunda toma |
+| --- | --- | --- | --- |
+| 193 | Pasaste rápido... mejor pongamos otra. | [dj_193_h.mp3](dj_193_h.mp3) · 3,08 s | [dj_193_m.mp3](dj_193_m.mp3) · 3,00 s |
+| 194 | Mirá esta. A ver si te gusta más. | [dj_194_h.mp3](dj_194_h.mp3) · 2,19 s | [dj_194_m.mp3](dj_194_m.mp3) · 2,27 s |
+| 195 | Va, cambiemos de canción. Probá con esta. | [dj_195_h.mp3](dj_195_h.mp3) · 2,69 s | [dj_195_m.mp3](dj_195_m.mp3) · 2,59 s |
+| 196 | Esa pasó volando. Aquí va otra. | [dj_196_h.mp3](dj_196_h.mp3) · 2,59 s | [dj_196_m.mp3](dj_196_m.mp3) · 2,85 s |
+| 197 | Siguiente, dijo el público. Va, ahí te va. | [dj_197_h.mp3](dj_197_h.mp3) · 3,32 s | [dj_197_m.mp3](dj_197_m.mp3) · 3,63 s |
+| 198 | No tenía que ser esa. Probemos con esta. | [dj_198_h.mp3](dj_198_h.mp3) · 2,77 s | [dj_198_m.mp3](dj_198_m.mp3) · 2,85 s |
+| 199 | Okey, okey... esta sí merece su chance. | [dj_199_h.mp3](dj_199_h.mp3) · 4,13 s | [dj_199_m.mp3](dj_199_m.mp3) · 4,13 s |
+| 200 | Hagamos borrón y canción nueva. | [dj_200_h.mp3](dj_200_h.mp3) · 2,12 s | [dj_200_m.mp3](dj_200_m.mp3) · 2,19 s |
+
+## Cuando cambia el ambiente o el ritmo
+
+Estas frases requieren un cambio entre dos ambientes o estilos identificados. La frase 201 se reserva para la selección explícita de otro ambiente por parte del usuario.
+
+| ID | Frase exacta | Primera toma | Segunda toma |
+| --- | --- | --- | --- |
+| 201 | Cambiemos de ambiente. Ahora va lo que elegiste. | [dj_201_h.mp3](dj_201_h.mp3) · 3,16 s | [dj_201_m.mp3](dj_201_m.mp3) · 3,16 s |
+| 202 | Viramos de ritmo. Escuchá lo que viene. | [dj_202_h.mp3](dj_202_h.mp3) · 2,43 s | [dj_202_m.mp3](dj_202_m.mp3) · 2,51 s |
+| 203 | Ya cambié el rumbo. Dale chance a este ritmo. | [dj_203_h.mp3](dj_203_h.mp3) · 2,93 s | [dj_203_m.mp3](dj_203_m.mp3) · 3,47 s |
+| 204 | Cambio de pista, cambio de ambiente. Vamos con esta. | [dj_204_h.mp3](dj_204_h.mp3) · 3,40 s | [dj_204_m.mp3](dj_204_m.mp3) · 3,47 s |
+| 205 | Hasta aquí ese estilo. Ahora vamos por otro lado. | [dj_205_h.mp3](dj_205_h.mp3) · 3,47 s | [dj_205_m.mp3](dj_205_m.mp3) · 3,47 s |
+| 206 | La cabina cambió de ritmo. Escuchá esta. | [dj_206_h.mp3](dj_206_h.mp3) · 2,59 s | [dj_206_m.mp3](dj_206_m.mp3) · 2,77 s |
+| 207 | Va, otro ambiente. A ver si este se te pega. | [dj_207_h.mp3](dj_207_h.mp3) · 3,00 s | [dj_207_m.mp3](dj_207_m.mp3) · 3,08 s |
+
+## Cuando elegís otra canción para el DJ
+
+Se usan si cambiás la canción de partida con el DJ activo y el cambio de estilo no está confirmado. La app rota las frases según su uso y la voz de la sesión.
+
+| ID | Frase exacta | Primera toma | Segunda toma |
+| --- | --- | --- | --- |
+| 208 | Vos elegiste la que sigue. Que suene. | [dj_208_h.mp3](dj_208_h.mp3) · 2,43 s | [dj_208_m.mp3](dj_208_m.mp3) · 2,69 s |
+| 209 | Listo, aquí va la que pediste. | [dj_209_h.mp3](dj_209_h.mp3) · 2,19 s | [dj_209_m.mp3](dj_209_m.mp3) · 2,19 s |
+| 210 | Cambio recibido. Ahora suena esta. | [dj_210_h.mp3](dj_210_h.mp3) · 2,43 s | [dj_210_m.mp3](dj_210_m.mp3) · 2,59 s |
+| 211 | Buena, vamos con tu siguiente elección. | [dj_211_h.mp3](dj_211_h.mp3) · 2,43 s | [dj_211_m.mp3](dj_211_m.mp3) · 2,51 s |
+| 212 | Tomá, la que elegiste. Que se escuche. | [dj_212_h.mp3](dj_212_h.mp3) · 2,69 s | [dj_212_m.mp3](dj_212_m.mp3) · 2,85 s |

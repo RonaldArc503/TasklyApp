@@ -57,7 +57,8 @@ import com.ronaldcolocho.taskly.domain.model.reminder.ReminderRepeatType
 import com.ronaldcolocho.taskly.domain.repository.ICloudinaryRepository
 import com.ronaldcolocho.taskly.domain.usecase.profile.GetCurrentUserIdUseCase
 import com.ronaldcolocho.taskly.domain.usecase.reminder.*
-import com.ronaldcolocho.taskly.ui.navigation.OutlinedMainBottomBar
+import com.ronaldcolocho.taskly.ui.navigation.MainBottomBar
+import com.ronaldcolocho.taskly.ui.screen.home.DarkHomeColors
 import com.ronaldcolocho.taskly.ui.navigation.Route
 import com.ronaldcolocho.taskly.ui.theme.ProfileDarkColors
 import com.ronaldcolocho.taskly.ui.theme.TasklyTheme
@@ -133,7 +134,7 @@ class RemindersDeviceTest {
                                     val nav = rememberNavController()
                                     val current by nav.currentBackStackEntryAsState()
                                     Scaffold(bottomBar = {
-                                        if (current?.destination?.route == "list") OutlinedMainBottomBar(Route.Reminders) {}
+                                        if (current?.destination?.route == "list") MainBottomBar(Route.Reminders, DarkHomeColors) {}
                                     }) { insets ->
                                         Box(Modifier.fillMaxSize().padding(insets)) {
                                             NavHost(nav, startDestination = "list") {

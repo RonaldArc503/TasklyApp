@@ -29,6 +29,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,6 +52,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import coil.compose.AsyncImage
 import com.ronaldcolocho.taskly.audio.AudioTrack
 import com.ronaldcolocho.taskly.domain.model.OnlineMusicSource
@@ -55,6 +63,12 @@ import com.ronaldcolocho.taskly.domain.model.activeLyricsLine
 import com.ronaldcolocho.taskly.ui.theme.MareaContextStyle
 import com.ronaldcolocho.taskly.ui.theme.MareaQueueSubtitleStyle
 import com.ronaldcolocho.taskly.ui.theme.MareaQueueTitleStyle
+import kotlinx.coroutines.delay
+
+private const val MILLIS_PER_MINUTE = 60_000L
+
+internal val MusicLyricsPreviewHeight = 52.dp
+internal val MusicUpNextHeight = 58.dp
 
 @Composable
 internal fun MusicLyricsPreview(lyrics: SongLyrics, positionMs: Long, accent: Color, onOpen: () -> Unit) {
@@ -65,7 +79,7 @@ internal fun MusicLyricsPreview(lyrics: SongLyrics, positionMs: Long, accent: Co
         modifier = Modifier.fillMaxWidth().padding(top = 4.dp).clip(shape)
             .background(accent.copy(alpha = 0.09f)).border(1.dp, accent.copy(alpha = 0.3f), shape)
             .clickable(role = Role.Button, onClickLabel = "Abrir letra", onClick = onOpen)
-            .heightIn(min = 48.dp).padding(horizontal = 14.dp).testTag("music_lyrics_preview"),
+            .heightIn(min = MusicLyricsPreviewHeight - 4.dp).padding(horizontal = 14.dp).testTag("music_lyrics_preview"),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -85,7 +99,7 @@ internal fun MusicPlayerFeedback(message: String, color: Color, modifier: Modifi
 
 @Composable
 internal fun MusicPlayerToolRow(
-    track: AudioTrack?, timerDurationMs: Long?, secondary: Color, accent: Color,
+    track: AudioTrack?, timerEndAt: Long?, secondary: Color, accent: Color,
     onEffects: () -> Unit, onSleepTimer: () -> Unit
 ) {
     val context = LocalContext.current
@@ -96,7 +110,7 @@ internal fun MusicPlayerToolRow(
         IconButton(onClick = onEffects) {
             Icon(Icons.Default.Tune, "Efectos visuales del reproductor", tint = secondary)
         }
-        MusicSleepTimerButton(timerDurationMs, secondary, accent, onSleepTimer, enabled = track != null)
+        MusicSleepTimerButton(timerEndAt, secondary, accent, onSleepTimer, enabled = track != null)
         IconButton(enabled = track != null, onClick = { track?.let { shareMusicTrack(context, it) } }) {
             Icon(Icons.Default.IosShare, "Compartir canción", tint = secondary)
         }
@@ -105,7 +119,7 @@ internal fun MusicPlayerToolRow(
 
 @Composable
 internal fun MusicSleepTimerButton(
-    timerDurationMs: Long?,
+    timerEndAt: Long?,
     inactiveColor: Color,
     accent: Color,
     onClick: () -> Unit,
@@ -113,9 +127,25 @@ internal fun MusicSleepTimerButton(
     icon: ImageVector = Icons.Default.Alarm,
     enabled: Boolean = true
 ) {
-    val timerLabel = timerDurationMs?.let { durationMs ->
-        val minutes = durationMs / 60_000L
-        if (minutes % 60L == 0L) "${minutes / 60} h" else "$minutes min"
+    val timerLabel = timerEndAt?.let { endAt ->
+        val lifecycle = LocalLifecycleOwner.current.lifecycle
+        var remainingMs by remember(endAt) { mutableLongStateOf(endAt - System.currentTimeMillis()) }
+        LaunchedEffect(endAt, lifecycle) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (true) {
+                    val remaining = endAt - System.currentTimeMillis()
+                    remainingMs = remaining
+                    if (remaining <= 0L) break
+                    delay((remaining - 1L) % MILLIS_PER_MINUTE + 1L)
+                }
+            }
+        }
+        val minutes = (remainingMs + MILLIS_PER_MINUTE - 1L) / MILLIS_PER_MINUTE
+        when {
+            minutes <= 0L -> null
+            minutes % 60L == 0L -> "${minutes / 60L} h"
+            else -> "$minutes min"
+        }
     }
     Column(
         modifier = modifier
@@ -153,7 +183,7 @@ internal fun MusicPlayerUpNext(
         Modifier.fillMaxWidth().clip(shape).background(surface)
             .border(1.dp, secondary.copy(alpha = 0.18f), shape)
             .clickable(role = Role.Button, onClickLabel = "Abrir cola", onClick = onOpen)
-            .heightIn(min = 54.dp).padding(horizontal = 11.dp, vertical = 8.dp).testTag("music_up_next"),
+            .heightIn(min = MusicUpNextHeight - 4.dp).padding(horizontal = 11.dp, vertical = 8.dp).testTag("music_up_next"),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -163,7 +193,8 @@ internal fun MusicPlayerUpNext(
                 contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
         }
         Column(Modifier.weight(1f)) {
-            Text("A continuación", style = MareaQueueSubtitleStyle.copy(fontSize = 11.sp), color = secondary)
+            Text("A continuación", style = MareaQueueSubtitleStyle.copy(fontSize = 11.sp), color = secondary,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
             val detail = next.artist.ifBlank { next.sourceChannel }
             val title = if (detail.isBlank()) next.name else "${next.name} · $detail"
             Text(title, style = MareaQueueTitleStyle, color = onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)

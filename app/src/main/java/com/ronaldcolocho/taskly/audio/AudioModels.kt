@@ -10,7 +10,9 @@ data class AudioTrack(
     val playlistId: String? = null,
     val artist: String = "",
     val relatedAutoplay: Boolean = false,
-    val sourceChannel: String = ""
+    val sourceChannel: String = "",
+    val musicContent: Boolean = false,
+    val djThemeKey: String = ""
 )
 
 /** Browsing starts a radio from one song; a saved playlist keeps its complete explicit queue. */

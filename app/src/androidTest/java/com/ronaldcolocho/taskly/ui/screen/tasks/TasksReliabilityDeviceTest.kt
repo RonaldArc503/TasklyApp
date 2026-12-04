@@ -3,6 +3,8 @@ package com.ronaldcolocho.taskly.ui.screen.tasks
 import androidx.activity.compose.setContent
 import androidx.lifecycle.ViewModelStore
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.test.core.app.ActivityScenario
@@ -30,6 +32,15 @@ import java.lang.reflect.Proxy
 @RunWith(AndroidJUnit4::class)
 class TasksReliabilityDeviceTest {
     @get:Rule val compose = createEmptyComposeRule()
+
+    @Test fun newTaskShortcutFocusesTheExistingInput() = withTasks { vm, _ ->
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                activity.setContent { TasklyTheme { TasksScreen(focusNewTask = true, viewModel = vm) } }
+            }
+            compose.onNode(hasSetTextAction()).assertIsFocused()
+        }
+    }
 
     @Test fun rejectedMoveDisplaysAnErrorOnScreen() = withTasks { vm, repo ->
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->

@@ -23,6 +23,7 @@ internal data class MusicPlaylistChoice(
 internal data class MusicPlaylistPicker(
     val choices: List<MusicPlaylistChoice> = emptyList(),
     val loading: Boolean = true,
+    val canCreate: Boolean = false,
     val error: String? = null
 )
 
@@ -36,7 +37,6 @@ class MusicTrackActionsViewModel @Inject constructor(
     val busy = _busy.asStateFlow()
     val downloadStates = downloads.states
     fun downloadState(id: String) = downloads.currentState(id)
-    fun inspect(track: MusicTrack) { downloads.resolveLocalFile(track.id, MediaKind.AUDIO) }
     private val account = callbackFlow {
         val listener = FirebaseAuth.AuthStateListener { trySend(it.currentUser?.uid) }
         auth.addAuthStateListener(listener)
@@ -44,34 +44,57 @@ class MusicTrackActionsViewModel @Inject constructor(
     }.distinctUntilChanged()
 
     internal fun observePicker(trackId: String): Flow<MusicPlaylistPicker> = account.flatMapLatest { uid ->
-        if (uid == null) flowOf(MusicPlaylistPicker(loading = false))
-        else music.observePlaylists(uid)
-            .map { lists -> lists.filter { it.editable && it.userId == uid } }
-            .distinctUntilChangedBy { lists -> lists.associate { it.id to it.name } }
-            .flatMapLatest { lists ->
-                if (lists.isEmpty()) flowOf(MusicPlaylistPicker(loading = false))
-                else combine(lists.map { playlist ->
-                    music.observePlaylistContainsTrack(uid, playlist.id, trackId)
+        if (uid == null) flowOf(MusicPlaylistPicker(loading = false, error = "Inicia sesión para guardar canciones."))
+        else channelFlow {
+            val playlists = music.observePlaylists(uid)
+                .map { lists -> lists.filter { it.editable && it.userId == uid } }
+                .shareIn(this, SharingStarted.Lazily, replay = 1)
+            val memberships = playlists.map { lists -> lists.mapTo(linkedSetOf()) { it.id } }
+                .distinctUntilChanged().flatMapLatest { ids ->
+                    if (ids.isEmpty()) flowOf(emptyMap())
+                    else combine(ids.map { id -> music.observePlaylistContainsTrack(uid, id, trackId)
                         .map { if (it) PlaylistTrackMembership.ADDED else PlaylistTrackMembership.AVAILABLE }
                         .onStart { emit(PlaylistTrackMembership.CHECKING) }
                         .catch { emit(PlaylistTrackMembership.UNAVAILABLE) }
-                        .map { MusicPlaylistChoice(playlist, it) }
-                }) { choices -> MusicPlaylistPicker(choices.toList(), loading = false) }
-            }
-            .onStart { emit(MusicPlaylistPicker()) }
-            .catch { emit(MusicPlaylistPicker(loading = false, error = "No se pudieron cargar tus listas.")) }
+                        .map { id to it }
+                    }) { it.toMap() }
+                }
+            combine(playlists, memberships) { lists, statuses ->
+                val choices = lists.map { MusicPlaylistChoice(it, statuses[it.id] ?: PlaylistTrackMembership.CHECKING) }
+                MusicPlaylistPicker(choices, loading = false, canCreate = true)
+            }.collect { send(it) }
+        }.onStart { emit(MusicPlaylistPicker(canCreate = true)) }
+            .catch { emit(MusicPlaylistPicker(loading = false, canCreate = true, error = "No se pudieron cargar tus listas.")) }
     }
 
-    internal fun add(track: MusicTrack, choice: MusicPlaylistChoice, onResult: (Boolean) -> Unit) {
+    internal fun add(track: MusicTrack, choices: List<MusicPlaylistChoice>, onResult: (Set<String>) -> Unit) {
         val uid = auth.currentUser?.uid ?: return
-        val playlist = choice.playlist
-        if (choice.membership != PlaylistTrackMembership.AVAILABLE || _busy.value ||
-            !playlist.editable || playlist.userId != uid) return
+        val targets = choices.filter {
+            it.membership == PlaylistTrackMembership.AVAILABLE && it.playlist.editable && it.playlist.userId == uid
+        }.distinctBy { it.playlist.id }
+        if (_busy.value || targets.isEmpty()) return
         _busy.value = true
         viewModelScope.launch {
             try {
-                val result = music.addTrackToPlaylist(uid, playlist.id, track)
-                if (auth.currentUser?.uid == uid) onResult(result.isSuccess)
+                val saved = mutableSetOf<String>()
+                for (choice in targets) {
+                    if (auth.currentUser?.uid != uid) return@launch
+                    val id = choice.playlist.id
+                    if (music.addTrackToPlaylist(uid, id, track).isSuccess) saved += id
+                }
+                if (auth.currentUser?.uid == uid) onResult(saved)
+            } finally { _busy.value = false }
+        }
+    }
+
+    internal fun create(name: String, color: MusicPlaylistCoverColor, track: MusicTrack?, onResult: (String?) -> Unit) {
+        val uid = auth.currentUser?.uid ?: return
+        if (_busy.value || name.isBlank() || name.trim().length > MUSIC_PLAYLIST_NAME_LIMIT) return
+        _busy.value = true
+        viewModelScope.launch {
+            try {
+                val id = music.createPlaylist(uid, name, color, track).getOrNull()
+                if (auth.currentUser?.uid == uid) onResult(id)
             } finally { _busy.value = false }
         }
     }

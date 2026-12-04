@@ -8,14 +8,22 @@ import kotlinx.coroutines.*
 
 /** Owned by the playback service so radio continues with the player screen closed. */
 internal class RelatedPlaybackQueue(
-    private val player: Player,
+    private var player: Player,
     private val scope: CoroutineScope,
     private val load: suspend (AudioTrack) -> List<AudioTrack>,
-    private val mediaItem: (AudioTrack) -> MediaItem = { it.toPlaybackMediaItem() }
+    private val mediaItem: (AudioTrack) -> MediaItem = { it.toPlaybackMediaItem() },
+    private val onLateContinuation: (AudioTrack, AudioTrack) -> Unit = { _, _ -> }
 ) : Player.Listener {
     private var generation = 0
     private var job: Job? = null
     private val attempted = linkedSetOf<String>()
+
+    fun replacePlayer(next: Player) {
+        player.removeListener(this)
+        player = next
+        next.addListener(this)
+        update()
+    }
 
     private fun status(loading: Boolean, error: String? = null) {
         val previous = player.playlistMetadata
@@ -43,11 +51,18 @@ internal class RelatedPlaybackQueue(
     private fun eligible(track: AudioTrack?) = track != null && track.relatedAutoplay &&
         track.playlistId == null && OnlineMusicSource.youtubeId(track.url) != null
 
-    private fun queue() = (0 until player.mediaItemCount).map { player.getMediaItemAt(it) }
+    private fun queue() = (0 until player.mediaItemCount).map { player.getMediaItemAt(it) }.filterNot { it.isDjVoice }
+
+    private fun currentTrack(): AudioTrack? {
+        val item = player.currentMediaItem ?: return null
+        if (!item.isDjVoice) return item.toAudioTrack()
+        val next = player.songIndex(player.currentMediaItemIndex, forward = true)
+        return next.takeIf { it >= 0 }?.let { player.getMediaItemAt(it).toAudioTrack() }
+    }
 
     private fun update() {
         if (!scope.isActive) return
-        if (!eligible(player.currentMediaItem?.toAudioTrack())) {
+        if (!eligible(currentTrack())) {
             job?.cancel()
             status(false)
             return
@@ -58,7 +73,9 @@ internal class RelatedPlaybackQueue(
             return
         }
         // A cancelled blocking extraction must finish before another network lookup starts.
-        if (job?.isCompleted == false || player.mediaItemCount - player.currentMediaItemIndex > 2) return
+        val songsRemaining = (player.currentMediaItemIndex until player.mediaItemCount)
+            .count { !player.getMediaItemAt(it).isDjVoice }
+        if (job?.isCompleted == false || songsRemaining > 2) return
         val snapshot = queue()
         val seed = snapshot.lastOrNull()?.toAudioTrack() ?: return
         if (!eligible(seed) || !attempted.add(seed.id)) return
@@ -69,7 +86,7 @@ internal class RelatedPlaybackQueue(
             try {
                 status(true)
                 val recommendations = withTimeout(15_000) { load(seed) }
-                if (requestGeneration != generation || !eligible(player.currentMediaItem?.toAudioTrack()) ||
+                if (requestGeneration != generation || !eligible(currentTrack()) ||
                     queue().map { it.mediaId } != snapshot.map { it.mediaId }) return@launch
                 val existing = snapshot.map { it.mediaId }.toSet()
                 val next = recommendations.filter { it.id !in existing && it.playlistId == null && OnlineMusicSource.youtubeId(it.url) != null }
@@ -77,9 +94,15 @@ internal class RelatedPlaybackQueue(
                 if (next.isNotEmpty()) {
                     val ended = player.playbackState == Player.STATE_ENDED && player.playWhenReady
                     val nextIndex = player.mediaItemCount
+                    val previous = if (ended) currentTrack() else null
                     player.addMediaItems(next.map(mediaItem))
                     // Resume only if the song ended while its recommendations were still loading.
-                    if (ended) { player.seekToDefaultPosition(nextIndex); player.prepare(); player.play() }
+                    if (ended) {
+                        player.seekToDefaultPosition(nextIndex)
+                        player.prepare()
+                        player.play()
+                        previous?.let { onLateContinuation(it, next.first()) }
+                    }
                     if (player.currentMediaItemIndex > 50) player.removeMediaItems(0, player.currentMediaItemIndex - 20)
                 } else error = "No hay canciones similares disponibles para continuar."
             } catch (_: TimeoutCancellationException) {

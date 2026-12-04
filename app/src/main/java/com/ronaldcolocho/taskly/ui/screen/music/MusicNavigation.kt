@@ -9,9 +9,6 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.LibraryMusic
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.LibraryMusic
@@ -26,16 +23,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ronaldcolocho.taskly.audio.AudioPlayerController
+import com.ronaldcolocho.taskly.domain.model.MusicTrack
 import com.ronaldcolocho.taskly.ui.theme.*
 
 enum class MusicSection(val label: String) {
@@ -50,75 +47,81 @@ fun MusicNavigationChrome(
     playlistDetail: Boolean = false
 ) {
     val dark = isSystemInDarkTheme()
-    val isHome = selected == MusicSection.HOME && !playlistDetail
     val background = when {
         !dark -> MareaBackgroundLight
         playlistDetail -> PlaylistDetailBackground
-        isHome -> MusicHomeBackground
-        else -> MareaBackgroundDark
+        else -> MusicHomeBackground
     }
     Column(Modifier.fillMaxWidth().background(background).navigationBarsPadding()
         .padding(horizontal = 14.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (!isHome) MusicNavigationPlayer(controller, onOpenPlayer, playlistDetail)
-        MusicSectionMenu(selected, onSelect, playlistDetail, isHome)
+        MusicNavigationPlayer(controller, onOpenPlayer)
+        MusicSectionMenu(selected, onSelect, playlistDetail)
     }
 }
 
 @Composable
 private fun MusicNavigationPlayer(
     controller: AudioPlayerController,
-    onOpenPlayer: () -> Unit,
-    playlistDetail: Boolean
+    onOpenPlayer: () -> Unit
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
     val track = state.currentTrack ?: return
+    val favorites: MusicPlayerFavoritesViewModel = hiltViewModel()
+    val trackActions: MusicTrackActionsViewModel = hiltViewModel()
     val colors by controller.colorState.collectAsStateWithLifecycle()
     val palette = remember(track.id, colors) { getTrackPalette(track, colors) }
     val dark = isSystemInDarkTheme()
-    val accent = if (playlistDetail) PlaylistDetailAccent else palette.primary
+    val favoriteState by favorites.favorites.collectAsStateWithLifecycle()
+    val savingFavorite by favorites.saving.collectAsStateWithLifecycle()
+    val notice by favorites.notice.collectAsStateWithLifecycle()
+    val song = remember(track) {
+        MusicTrack(track.id, track.url, track.name, track.msgId, track.durationSeconds, track.thumbnailUrl,
+            artist = track.artist, sourceChannel = track.sourceChannel)
+    }
+    val onSurface = if (dark) MareaOnSurfaceDark else MareaOnSurfaceLight
     val duration = state.durationMs.takeIf { it > 0 } ?: (track.durationSeconds * 1000L)
     MareaFloatingMiniPlayer(
         track = track, isPlaying = state.playing,
         progress = if (duration > 0) (state.currentTimeMs.toFloat() / duration).coerceIn(0f, 1f) else 0f,
-        surface = if (dark) MareaSurfaceDark else MareaSurfaceLight,
-        onSurface = if (dark) MareaOnSurfaceDark else MareaOnSurfaceLight,
+        onSurface = onSurface,
         secondary = if (dark) MareaSecondaryDark else MareaSecondaryLight,
-        lilac = accent, peach = if (playlistDetail) accent else palette.tertiary,
-        onAccent = if (playlistDetail) Color(0xFF351B10)
-            else if (accent.luminance() > 0.4f) Color(0xFF0F2233) else Color.White,
-        darkTheme = dark, playlistDetail = playlistDetail,
+        lilac = palette.primary, peach = palette.tertiary,
+        darkTheme = dark,
+        favorite = track.id in favoriteState.ids,
+        favoriteEnabled = favoriteState.ready && savingFavorite == null,
+        onToggleFavorite = { favorites.toggle(track) },
+        playlistButton = { MusicPlayerAddToPlaylist(song, trackActions, onSurface) },
         onPlayPause = controller::toggleCurrent, onClick = onOpenPlayer,
         onSwipeLeft = { controller.prev(forceTrackChange = true) }, onSwipeRight = controller::next
     )
+    MusicActionNotice(notice?.takeIf { it.favorite == null }?.message, favorites::clearNotice)
 }
 
 @Composable
 private fun MusicSectionMenu(
     selected: MusicSection,
     onSelect: (MusicSection) -> Unit,
-    playlistDetail: Boolean,
-    isHome: Boolean
+    playlistDetail: Boolean
 ) {
     val dark = isSystemInDarkTheme()
-    val compact = playlistDetail || isHome
     val surface = when {
         !dark -> MareaSurfaceLight
         playlistDetail -> PlaylistDetailSurface
-        isHome -> MusicHomeSurface
-        else -> MareaSurfaceDark
+        else -> MusicHomeSurface
     }
     val text = if (dark) MareaOnSurfaceDark else MareaOnSurfaceLight
     val secondary = if (dark) MareaSecondaryDark else MareaSecondaryLight
     val accent = when {
         playlistDetail -> if (dark) PlaylistDetailAccent else PlaylistDetailAccentLight
-        isHome -> if (dark) MusicHomeAccent else MusicHomeAccentLight
-        else -> Color(0xFF70A896)
+        else -> if (dark) MusicHomeAccent else MusicHomeAccentLight
     }
     val outline = when {
         playlistDetail && dark -> PlaylistDetailBorder
-        isHome && dark -> MusicHomeOutline
+        dark -> MusicHomeOutline
         else -> secondary.copy(alpha = 0.2f)
     }
+    val inactiveTint = if (playlistDetail) text.copy(alpha = 0.6f) else secondary
+    val activeFill = accent.copy(alpha = if (playlistDetail) 0.14f else 0.19f)
     val focusManager = LocalFocusManager.current
     val shape = RoundedCornerShape(26.dp)
     Surface(color = surface, shape = shape, shadowElevation = 8.dp,
@@ -126,28 +129,28 @@ private fun MusicSectionMenu(
         Row(Modifier.fillMaxWidth().selectableGroup().padding(6.dp)) {
             MusicSection.entries.forEach { section ->
                 val active = section == selected
-                val tint by animateColorAsState(if (active) accent else if (isHome) secondary else text.copy(alpha = 0.6f), label = "musicTabTint")
-                val fill by animateColorAsState(if (active) accent.copy(alpha = if (isHome) 0.19f else 0.14f) else Color.Transparent,
+                val tint by animateColorAsState(if (active) accent else inactiveTint, label = "musicTabTint")
+                val fill by animateColorAsState(if (active) activeFill else Color.Transparent,
                     label = "musicTabBackground")
-                Column(Modifier.weight(1f).height(if (compact) 52.dp else 62.dp).clip(RoundedCornerShape(20.dp)).background(fill)
+                Column(Modifier.weight(1f).height(52.dp).clip(RoundedCornerShape(20.dp)).background(fill)
                     .selectable(selected = active, role = Role.Tab, onClick = {
                         focusManager.clearFocus()
                         onSelect(section)
                     })
-                    .padding(horizontal = 2.dp, vertical = if (compact) 3.dp else 8.dp),
+                    .padding(horizontal = 2.dp, vertical = 3.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)) {
                     Icon(when (section) {
-                        MusicSection.HOME -> if (compact) Icons.Outlined.Home else Icons.Default.Home
-                        MusicSection.DISCOVER -> if (compact) Icons.Outlined.Search else Icons.Default.Search
+                        MusicSection.HOME -> Icons.Outlined.Home
+                        MusicSection.DISCOVER -> Icons.Outlined.Search
                         MusicSection.PLAYLISTS -> Icons.AutoMirrored.Filled.QueueMusic
-                        MusicSection.LIBRARY -> if (compact) Icons.Outlined.LibraryMusic else Icons.Default.LibraryMusic
+                        MusicSection.LIBRARY -> Icons.Outlined.LibraryMusic
                     }, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
                     Text(section.label, color = tint, fontFamily = BricolageGrotesque,
                         fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                        fontSize = if (compact) 10.sp else 11.sp,
-                        lineHeight = if (compact) 14.sp else TextUnit.Unspecified,
-                        letterSpacing = if (compact) 0.sp else TextUnit.Unspecified,
+                        fontSize = 10.sp,
+                        lineHeight = 14.sp,
+                        letterSpacing = 0.sp,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }

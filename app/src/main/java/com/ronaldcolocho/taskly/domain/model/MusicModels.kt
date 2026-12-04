@@ -25,10 +25,28 @@ data class MusicPlaylist(
     val songCount: Int = 0,
     val sharedOwnerId: String = "",
     val sharedPlaylistId: String = "",
-    val shareId: String = ""
+    val shareId: String = "",
+    val coverColor: MusicPlaylistCoverColor? = null
 ) {
-    val editable: Boolean get() = sharedOwnerId.isBlank()
+    val isFavorites: Boolean get() = id == FAVORITES_ID
+    val editable: Boolean get() = !isFavorites && sharedOwnerId.isBlank()
+    internal val isYoutubeCopy: Boolean get() = id.startsWith(YOUTUBE_PLAYLIST_COPY_PREFIX)
+
+    companion object {
+        const val FAVORITES_ID = "__taskly_favorites__"
+
+        fun favorites(userId: String, songCount: Int = 0) = MusicPlaylist(
+            id = FAVORITES_ID, userId = userId, name = "Favoritos", createdAt = 0, updatedAt = 0,
+            songCount = songCount, coverColor = MusicPlaylistCoverColor.PINK
+        )
+    }
 }
+
+internal const val YOUTUBE_PLAYLIST_COPY_PREFIX = "youtube_playlist_"
+internal const val MUSIC_PLAYLIST_COLLAGE_SIZE = 4
+
+enum class MusicPlaylistCoverColor { GREEN, LAVENDER, BLUE, PINK, TEAL, AMBER }
+const val MUSIC_PLAYLIST_NAME_LIMIT = 40
 
 data class CachedAudioReference(
     val mediaId: String,

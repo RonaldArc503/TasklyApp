@@ -24,7 +24,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -44,6 +47,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun TasksScreen(
     initialTab: String? = null,
+    focusNewTask: Boolean = false,
     viewModel: TasksViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -51,6 +55,7 @@ fun TasksScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
     var newTaskTitle by remember { mutableStateOf("") }
+    var needsTaskFocus by rememberSaveable(focusNewTask) { mutableStateOf(focusNewTask) }
 
     var selectedTaskForActions by remember { mutableStateOf<Task?>(null) }
     var taskToEdit by remember { mutableStateOf<Task?>(null) }
@@ -164,6 +169,16 @@ fun TasksScreen(
                         )
                     }
 
+                    val taskFocus = remember { FocusRequester() }
+                    val keyboard = LocalSoftwareKeyboardController.current
+                    LaunchedEffect(needsTaskFocus) {
+                        if (needsTaskFocus) {
+                            taskFocus.requestFocus()
+                            keyboard?.show()
+                            needsTaskFocus = false
+                        }
+                    }
+
                     // Add Task input
                     Row(
                         modifier = Modifier
@@ -175,7 +190,7 @@ fun TasksScreen(
                             value = newTaskTitle,
                             onValueChange = { newTaskTitle = it },
                             placeholder = { Text("¿Qué necesitas hacer?") },
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1f).focusRequester(taskFocus),
                             singleLine = true,
                             shape = RoundedCornerShape(24.dp)
                         )

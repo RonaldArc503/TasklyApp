@@ -11,6 +11,61 @@ import java.util.concurrent.TimeUnit
 
 /** Opt-in network smoke test; ordinary unit runs remain offline. */
 class YoutubeMusicLiveTest {
+    @Test fun fullPlaylistFollowsTheProviderContinuation() {
+        assumeTrue(System.getenv("TASKLY_MUSIC_COPY_LIVE_TEST") == "1")
+        val repository = OnlineMusicRepository(OkHttpClient.Builder().build())
+        val songs = repository.fullPlaylistTracks("VLRDCLAK5uy_lFlKms7Zm3D734_wJr1p7ErNkAivAHGVs", "")
+        assertTrue("La lista de Pop Remixado tiene más de una página", songs.size > 100)
+        assertEquals(songs.size, songs.distinctBy { it.id }.size)
+        println("Pop Remixado completo: ${songs.size} canciones")
+    }
+
+    @Test fun versionsAndRemixesReturnsRealTracksForTheHomeQueue() = kotlinx.coroutines.runBlocking {
+        assumeTrue(System.getenv("TASKLY_MUSIC_REMIXES_LIVE_TEST") == "1")
+        val repository = OnlineMusicRepository(OkHttpClient.Builder().build())
+        val tracks = repository.versionsAndRemixes()
+        assertEquals(12, tracks.size)
+        assertEquals(tracks.size, tracks.distinctBy { it.id }.size)
+        assertTrue(tracks.all { it.name.isNotBlank() && it.url.startsWith("https://www.youtube.com/watch?v=") })
+        assertTrue(tracks.any { it.name.contains("remix", ignoreCase = true) })
+        println("Versiones y remixes: ${tracks.size} canciones; ${tracks.take(6).joinToString { it.name }}")
+    }
+
+    @Test fun everyMoodAndGenreOpensItsProviderCollection() {
+        assumeTrue(System.getenv("TASKLY_MUSIC_MOODS_LIVE_TEST") == "1")
+        val repository = OnlineMusicRepository(OkHttpClient.Builder().build())
+        val options = repository.moodGroups().flatMap { it.options }.distinctBy { it.params }
+        assertTrue("YouTube Music debe entregar estados de ánimo y géneros", options.isNotEmpty())
+        val collections = options.associate { option -> option.title to repository.moodShelves(option) }
+        assertTrue("Categorías sin contenido: ${collections.filterValues { it.isEmpty() }.keys}",
+            collections.values.all { it.isNotEmpty() })
+        val entries = collections.values.flatten().flatMap { it.collections }
+        val playlist = entries.first { it.browseId.startsWith("VL") }
+        val album = entries.first { it.browseId.startsWith("MPRE") }
+        val playlistTracks = repository.moodCollectionTracks(playlist)
+        val albumTracks = repository.moodCollectionTracks(album)
+        assertTrue(playlistTracks.isNotEmpty())
+        assertTrue(albumTracks.isNotEmpty())
+        assertTrue(collections.values.flatten().any { it.tracks.isNotEmpty() })
+        println("${options.size} categorías; ${playlist.title}: ${playlistTracks.size} canciones; " +
+            "${album.title}: ${albumTracks.size} canciones")
+    }
+
+    @Test fun internationalReleasesReturnArtworkAndAlbumTracks() {
+        assumeTrue(System.getenv("TASKLY_MUSIC_RELEASES_LIVE_TEST") == "1")
+        val repository = OnlineMusicRepository(OkHttpClient.Builder().callTimeout(15, TimeUnit.SECONDS).build())
+        val releases = repository.newReleases()
+        assertTrue("El catálogo debe devolver lanzamientos", releases.isNotEmpty())
+        assertTrue(releases.any { it.artist.isNotBlank() && it.thumbnailUrl.startsWith("https://") })
+        assertEquals(releases.size, releases.distinctBy { it.browseId }.size)
+        val launch = releases.first()
+        val tracks = repository.releaseTracks(launch)
+        assertTrue("El lanzamiento debe devolver pistas", tracks.isNotEmpty())
+        assertTrue(tracks.all { it.name.isNotBlank() && it.url.startsWith("https://www.youtube.com/watch?v=") })
+        println("Catálogo internacional: ${releases.size} lanzamientos; ${launch.title}: ${tracks.size} pistas")
+        println(releases.take(8).joinToString(" | ") { "${it.title} - ${it.artist}" })
+    }
+
     @Test fun songRadioReturnsRelatedTracksWithCurrentMetadata() {
         assumeTrue(System.getenv("TASKLY_MUSIC_RADIO_LIVE_TEST") == "1")
         val source = "https://www.youtube.com/watch?v=DXiXPhvYuNU"

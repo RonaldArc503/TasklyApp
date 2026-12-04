@@ -148,7 +148,7 @@ fun urgencyLabel(
     return "Vence en $days días"
 }
 
-private fun calendarDaysUntil(dueDate: Long, now: Long): Int {
+internal fun calendarDaysUntil(dueDate: Long, now: Long): Int {
     val zone = ZoneId.systemDefault()
     val dueDay = Instant.ofEpochMilli(dueDate).atZone(zone).toLocalDate()
     val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()

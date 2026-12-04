@@ -25,6 +25,8 @@ class HomeViewModel @Inject constructor(
 
     private val _uiState = MutableStateFlow<HomeUiState>(HomeUiState.Loading)
     val uiState: StateFlow<HomeUiState> = _uiState.asStateFlow()
+    val activeReminderCount = uiState.map { (it as? HomeUiState.Success)?.activeReminders?.size ?: 0 }
+        .distinctUntilChanged()
 
     init {
         loadHomeData()
@@ -56,27 +58,12 @@ class HomeViewModel @Inject constructor(
             conversationsFlow,
             remindersFlow
         ) { profile, tasks, conversations, reminders ->
-            val pendingTasks = tasks.filter { it.status == TaskStatus.TODO || it.status == TaskStatus.DOING }
-            val recentPendingTasks = pendingTasks.sortedByDescending { it.updatedAt }.take(3)
-            
-            val upcomingReminders = reminders
-                .filter { !it.isCompleted && it.dueDate > System.currentTimeMillis() - 86400000L } // only uncompleted, maybe past due a bit but mostly future
-                .sortedBy { it.dueDate }
-                .take(3)
-                
-            val unreadChatsCount = conversations.count { it.unreadCount > 0 }
-
             HomeUiState.Success(
                 currentUserId = uid,
                 user = profile,
-                pendingTasksCount = pendingTasks.size,
-                recentPendingTasks = recentPendingTasks,
-                recentConversations = listOfNotNull(
-                    conversations.filter { it.lastMessageAt > 0L }.maxByOrNull { it.lastMessageAt }
-                ),
-                unreadConversationsCount = unreadChatsCount,
-                upcomingReminders = upcomingReminders,
-                isRefreshing = false
+                pendingTasksCount = tasks.count { it.status == TaskStatus.TODO || it.status == TaskStatus.DOING },
+                recentConversation = conversations.filter { it.lastMessageAt > 0L }.maxByOrNull { it.lastMessageAt },
+                activeReminders = reminders.filterNot { it.isCompleted }
             )
         }
         .catch { e -> _uiState.value = HomeUiState.Error(e.message ?: "Error desconocido") }

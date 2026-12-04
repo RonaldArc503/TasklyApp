@@ -13,7 +13,13 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.EaseInOutQuart
@@ -27,8 +33,10 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -47,6 +55,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -119,6 +128,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -143,6 +153,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.hilt.navigation.compose.hiltViewModel
 import coil.compose.AsyncImage
+import coil.compose.AsyncImagePainter
+import coil.compose.rememberAsyncImagePainter
+import coil.imageLoader
+import coil.request.ImageRequest
 import com.ronaldcolocho.taskly.audio.AudioPlayerController
 import com.ronaldcolocho.taskly.audio.PlayerColorMode
 import com.ronaldcolocho.taskly.audio.AudioPlayerState
@@ -200,6 +214,8 @@ fun MusicPlayerScreen(
 ) {
     val playerState by audioController.state.collectAsStateWithLifecycle()
     val lyricsSelected by lyricsViewModel.showing.collectAsStateWithLifecycle()
+    val dj by audioController.djState.collectAsStateWithLifecycle()
+    val djActive = dj.status != com.ronaldcolocho.taskly.audio.DjStatus.AVAILABLE
     val lyricsState by lyricsViewModel.state.collectAsStateWithLifecycle()
     val favorites by favoritesViewModel.favorites.collectAsStateWithLifecycle()
     val savingFavorite by favoritesViewModel.saving.collectAsStateWithLifecycle()
@@ -257,7 +273,9 @@ fun MusicPlayerScreen(
     val lyricsAccent = lyricsTextAccent(animPrimary, background, onSurface)
     val currentLyricsState = lyricsState.takeIf { it.trackId == playerState.currentTrack?.id }
     val readableLyrics = currentLyricsState?.readableLyrics
-    val showLyrics = lyricsSelected && readableLyrics != null
+    val waitingForDjLyrics = djActive && currentLyricsState?.result == null &&
+        playerState.currentTrack?.let { it.artist.isNotBlank() || it.durationSeconds > 0 || playerState.durationMs >= 1_000L } == true
+    val showLyrics = lyricsSelected && (readableLyrics != null || waitingForDjLyrics)
 
     // ── Visual effects state ──────────────────────────────────
     val currentEffect by audioController.visualEffect.collectAsStateWithLifecycle()
@@ -319,6 +337,12 @@ fun MusicPlayerScreen(
             }
     ) {
         val scrollMusic = !showLyrics && maxHeight < 700.dp
+        val lyricsSlotHeight = with(LocalDensity.current) {
+            maxOf(MusicLyricsPreviewHeight, MareaQueueTitleStyle.lineHeight.toDp() + 4.dp)
+        }
+        val upNextSlotHeight = with(LocalDensity.current) {
+            maxOf(MusicUpNextHeight, MareaQueueSubtitleStyle.lineHeight.toDp() + MareaQueueTitleStyle.lineHeight.toDp() + 20.dp)
+        }
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -335,13 +359,18 @@ fun MusicPlayerScreen(
                 surface        = surface,
                 accent         = lyricsAccent,
                 showingLyrics  = showLyrics,
-                lyricsAvailable = readableLyrics != null,
+                lyricsAvailable = readableLyrics != null || showLyrics,
                 translation    = if (showLyrics) currentLyricsState?.translation else null,
                 onBack         = onNavigateBack,
                 onLyricsChange = lyricsViewModel::setShowing,
                 onTranslate    = lyricsViewModel::toggleTranslation,
                 onQueueClick   = { showQueue = true }
             )
+            if (djActive) {
+                TextButton(onClick = audioController::stopDj, modifier = Modifier.align(Alignment.End)) {
+                    Text("Detener DJ", color = animPrimary)
+                }
+            }
 
             if (showLyrics) Spacer(Modifier.height(4.dp)) else {
                 Text("Sonando de: $playlistName", style = MareaContextStyle, color = secondary,
@@ -349,11 +378,6 @@ fun MusicPlayerScreen(
                     modifier = Modifier.fillMaxWidth().padding(top = 3.dp))
             }
 
-            if (playerState.buffering) {
-                androidx.compose.material3.LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = animPrimary)
-                Text("Preparando audio…", color = secondary, fontSize = 12.sp,
-                    modifier = Modifier.padding(vertical = 4.dp))
-            }
             playerState.error?.let { error ->
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(error, color = secondary, fontSize = 12.sp, modifier = Modifier.weight(1f))
@@ -362,7 +386,7 @@ fun MusicPlayerScreen(
                     }
                 }
             }
-            if (playerState.radioLoading || playerState.radioError != null) Text(
+            if ((!djActive && playerState.radioLoading) || playerState.radioError != null) Text(
                 playerState.radioError ?: "Buscando canciones similares…", color = secondary, fontSize = 12.sp,
                 modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).testTag("music_radio_status"))
 
@@ -376,7 +400,7 @@ fun MusicPlayerScreen(
                 val coverSize = minOf(maxWidth * 0.72f, 290.dp, maxHeight)
 
                 if (showLyrics) {
-                    androidx.compose.runtime.key(trackId) {
+                    if (readableLyrics != null) androidx.compose.runtime.key(trackId) {
                         MusicLyricsPane(
                             lyrics = readableLyrics,
                             translation = currentLyricsState?.translation,
@@ -386,6 +410,7 @@ fun MusicPlayerScreen(
                     }
                 } else MareaAlbumArt(
                     coverUrl        = if (showAnimationCover) playerState.currentTrack?.thumbnailUrl.orEmpty() else "",
+                    nextCoverUrl    = if (showAnimationCover) playerState.nextTrack?.thumbnailUrl.orEmpty() else "",
                     isPlaying       = playerState.playing,
                     size            = coverSize,
                     g1              = animPrimary,
@@ -411,9 +436,11 @@ fun MusicPlayerScreen(
                 feedbackMessage?.let { MusicPlayerFeedback(it, animPrimary, Modifier.padding(top = 10.dp)) }
                 HorizontalDivider(color = secondary.copy(alpha = 0.2f))
             } else {
-                if (readableLyrics != null) {
-                    MusicLyricsPreview(readableLyrics, playerState.currentTimeMs, lyricsAccent) {
-                        lyricsViewModel.setShowing(true)
+                Box(if (djActive) Modifier.heightIn(min = lyricsSlotHeight) else Modifier) {
+                    if (readableLyrics != null) {
+                        MusicLyricsPreview(readableLyrics, playerState.currentTimeMs, lyricsAccent) {
+                            lyricsViewModel.setShowing(true)
+                        }
                     }
                 }
                 Spacer(Modifier.height(8.dp))
@@ -429,7 +456,7 @@ fun MusicPlayerScreen(
                     secondary   = secondary,
                     accentColor = if (showLyrics) lyricsAccent else animPrimary,
                     compact = showLyrics,
-                    trackMenu = { MusicPlayerTrackMenu(playerState.currentTrack?.let {
+                    addToPlaylist = { MusicPlayerAddToPlaylist(playerState.currentTrack?.let {
                         com.ronaldcolocho.taskly.domain.model.MusicTrack(it.id, it.url, it.name, it.msgId,
                             it.durationSeconds, it.thumbnailUrl, artist = it.artist, sourceChannel = it.sourceChannel)
                     }, actionsViewModel, onSurface) },
@@ -489,7 +516,7 @@ fun MusicPlayerScreen(
             }
             if (!showLyrics) {
                 MusicPlayerToolRow(
-                    playerState.currentTrack, playerState.sleepTimerDurationMs, secondary, lyricsAccent,
+                    playerState.currentTrack, playerState.sleepTimerEndAt, secondary, lyricsAccent,
                     onEffects = { showEffectsSheet = true },
                     onSleepTimer = {
                         audioController.cycleSleepTimer()
@@ -498,9 +525,17 @@ fun MusicPlayerScreen(
                         }
                     }
                 )
-                playerState.nextTrack?.let { next ->
-                    Spacer(Modifier.height(4.dp))
-                    MusicPlayerUpNext(next, surface, onSurface, secondary, animPrimary, animTertiary) { showQueue = true }
+                AnimatedContent(
+                    targetState = playerState.nextTrack,
+                    modifier = if (djActive) Modifier.heightIn(min = upNextSlotHeight) else Modifier,
+                    contentKey = { it?.id },
+                    transitionSpec = { fadeIn(tween(320)) togetherWith fadeOut(tween(230)) },
+                    label = "up next"
+                ) { next ->
+                    if (next != null) Column {
+                        Spacer(Modifier.height(4.dp))
+                        MusicPlayerUpNext(next, surface, onSurface, secondary, animPrimary, animTertiary) { showQueue = true }
+                    }
                 }
             }
         }
@@ -647,8 +682,52 @@ private fun MareaModeTab(
 // ─────────────────────────────────────────────────────────────────────────────
 
 @Composable
+private fun MareaCover(
+    url: String,
+    nextUrl: String,
+    size: Dp,
+    fallbackNote: Boolean,
+    modifier: Modifier
+) {
+    val context = LocalContext.current
+    val pixels = with(LocalDensity.current) { size.roundToPx().coerceAtLeast(1) }
+    val request = remember(context, url, pixels) {
+        ImageRequest.Builder(context).data(url.takeIf { it.isNotBlank() }).size(pixels).build()
+    }
+    LaunchedEffect(context, nextUrl, url, pixels) {
+        if (nextUrl.isNotBlank() && nextUrl != url) {
+            context.imageLoader.execute(ImageRequest.Builder(context).data(nextUrl).size(pixels).build())
+        }
+    }
+    val state = rememberAsyncImagePainter(request, contentScale = ContentScale.Crop).state
+    var shown by remember { mutableStateOf<Painter?>(null) }
+    LaunchedEffect(url, state) {
+        if (url.isBlank()) shown = null
+        else when (state) {
+            is AsyncImagePainter.State.Success -> if (state.result.request.data == url) shown = state.painter else Unit
+            is AsyncImagePainter.State.Error -> if (state.result.request.data == url) shown = null else Unit
+            else -> Unit
+        }
+    }
+
+    val description = if (url.isBlank()) Modifier else Modifier.testTag("music_animation_cover")
+        .semantics { contentDescription = "Portada de la canción" }
+    Crossfade(shown, modifier.then(description), animationSpec = tween(360), label = "album cover") { artwork ->
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            if (artwork != null) {
+                Image(artwork, null, Modifier.fillMaxSize().alpha(0.85f), contentScale = ContentScale.Crop)
+            } else if (fallbackNote) {
+                Icon(Icons.Default.MusicNote, null, Modifier.fillMaxSize(0.325f),
+                    tint = Color.White.copy(alpha = 0.25f))
+            }
+        }
+    }
+}
+
+@Composable
 private fun MareaAlbumArt(
     coverUrl       : String,
+    nextCoverUrl   : String,
     isPlaying      : Boolean,
     size           : Dp,
     g1             : Color,
@@ -940,29 +1019,11 @@ private fun MareaAlbumArt(
                 }
         ) {
             // Optional album cover clipped inside the fluid vinyl disc
-            if (coverUrl.isNotBlank()) {
-                AsyncImage(
-                    model              = coverUrl,
-                    contentDescription = "Portada de la canción",
-                    contentScale       = ContentScale.Crop,
-                    modifier           = Modifier
-                        .fillMaxSize(0.80f)
-                        .testTag("music_animation_cover")
-                        .align(Alignment.Center)
-                        .clip(CircleShape)
-                        .alpha(0.85f)
-                )
-            } else if (effect == PlayerVisualEffect.MAREA) {
-                // Subtle vinyl grooves if no custom image
-                Icon(
-                    imageVector        = Icons.Default.MusicNote,
-                    contentDescription = null,
-                    tint               = Color.White.copy(alpha = 0.25f),
-                    modifier           = Modifier
-                        .align(Alignment.Center)
-                        .size(size * 0.26f)
-                )
-            }
+            MareaCover(
+                coverUrl, nextCoverUrl, size * 0.8f,
+                fallbackNote = effect == PlayerVisualEffect.MAREA,
+                modifier = Modifier.fillMaxSize(0.80f).align(Alignment.Center).clip(CircleShape)
+            )
 
             // 3. Central Vinyl Hole with beveled shadow, metallic rim and spindle (only for Marea turntable mode)
             if (effect == PlayerVisualEffect.MAREA) {
@@ -3151,6 +3212,7 @@ internal fun DrawScope.drawLivingPrismFractal(
 //  3. Song info
 // ─────────────────────────────────────────────────────────────────────────────
 
+@OptIn(ExperimentalAnimationApi::class)
 @Composable
 private fun MareaSongInfo(
     track       : AudioTrack?,
@@ -3158,11 +3220,12 @@ private fun MareaSongInfo(
     secondary   : Color,
     accentColor : Color,
     compact: Boolean,
-    trackMenu: @Composable () -> Unit,
+    addToPlaylist: @Composable () -> Unit,
     favorite: Boolean,
     favoriteEnabled: Boolean,
     onToggleFavorite: () -> Unit
 ) {
+    val details = updateTransition(track, label = "song details")
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -3177,14 +3240,20 @@ private fun MareaSongInfo(
                 }
                 Spacer(Modifier.width(10.dp))
             }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = track?.name ?: "—",
-                    style = if (compact) MareaTitleStyle.copy(fontSize = 16.sp, lineHeight = 20.sp)
-                        else MareaTitleStyle.copy(fontSize = 22.sp, lineHeight = 26.sp, letterSpacing = (-0.3).sp),
-                    color = onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis
-                )
-                if (compact) MareaSongArtist(track, secondary, accentColor, compact = true)
+            details.Crossfade(
+                modifier = Modifier.weight(1f).testTag("music_song_title"),
+                contentKey = { it?.id },
+                animationSpec = tween(360)
+            ) { song ->
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = song?.name ?: "—",
+                        style = if (compact) MareaTitleStyle.copy(fontSize = 16.sp, lineHeight = 20.sp)
+                            else MareaTitleStyle.copy(fontSize = 22.sp, lineHeight = 26.sp, letterSpacing = (-0.3).sp),
+                        color = onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                    if (compact) MareaSongArtist(song, secondary, accentColor, compact = true)
+                }
             }
             IconToggleButton(checked = favorite, onCheckedChange = { onToggleFavorite() },
                 enabled = track != null && favoriteEnabled, modifier = Modifier.size(48.dp).testTag("music_favorite_toggle")) {
@@ -3192,9 +3261,11 @@ private fun MareaSongInfo(
                     if (favorite) "Quitar de favoritas" else "Guardar en favoritas",
                     tint = if (favorite || !compact) accentColor else secondary)
             }
-            trackMenu()
+            addToPlaylist()
         }
-        if (!compact) MareaSongArtist(track, secondary, accentColor, compact = false)
+        if (!compact) details.Crossfade(contentKey = { it?.id }, animationSpec = tween(360)) { song ->
+            MareaSongArtist(song, secondary, accentColor, compact = false)
+        }
     }
 }
 

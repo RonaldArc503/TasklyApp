@@ -21,10 +21,12 @@ internal class PlayerFavoritesTestRepository : IMusicRepository {
     override fun observeMostPlayed(): Flow<List<MusicTrack>> = flowOf(emptyList())
     override suspend fun recordPlayback(track: MusicTrack) = Unit
     override fun observePlaylists(userId: String): Flow<List<MusicPlaylist>> = flowOf(emptyList())
+    override suspend fun loadPlaylistCollage(userId: String, playlistId: String): List<String> = emptyList()
     override fun observePlaylistTracks(userId: String, playlistId: String): Flow<List<MusicTrack>> = flowOf(emptyList())
     override fun observePlaylistContainsTrack(userId: String, playlistId: String, trackId: String): Flow<Boolean> = flowOf(false)
     override suspend fun downloadedAudioTracks(): List<MusicTrack> = emptyList()
-    override suspend fun createPlaylist(userId: String, name: String): Result<String> = error("Unexpected playlist write")
+    override suspend fun createPlaylist(userId: String, name: String, coverColor: MusicPlaylistCoverColor?, track: MusicTrack?): Result<String> =
+        error("Unexpected playlist write")
     override suspend fun renamePlaylist(userId: String, playlistId: String, name: String): Result<Unit> = error("Unexpected playlist write")
     override suspend fun deletePlaylist(userId: String, playlistId: String): Result<Unit> = error("Unexpected playlist write")
     override suspend fun addTrackToPlaylist(userId: String, playlistId: String, track: MusicTrack): Result<Unit> = error("Unexpected playlist write")

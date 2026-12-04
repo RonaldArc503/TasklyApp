@@ -2,6 +2,8 @@ package com.ronaldcolocho.taskly.music
 
 import com.ronaldcolocho.taskly.data.music.YoutubeMusicClient
 import com.ronaldcolocho.taskly.data.music.OnlineMusicRepository
+import com.ronaldcolocho.taskly.data.music.searchCategory
+import com.ronaldcolocho.taskly.domain.model.MusicSearchCategory
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.junit.Assert.*
@@ -11,6 +13,95 @@ import java.util.concurrent.TimeUnit
 
 /** Opt-in network smoke test; ordinary unit runs remain offline. */
 class YoutubeMusicLiveTest {
+    @Test fun discoverFindsTheCereluvUploadInOverviewAndVideosAndCanOpenAudio() {
+        assumeTrue(System.getenv("TASKLY_MUSIC_DISCOVER_LIVE_TEST") == "1")
+        val music = OnlineMusicRepository(OkHttpClient.Builder().callTimeout(25, TimeUnit.SECONDS).build())
+        val query = "Mike Wazowski cantando en Portugués | Leandro & Leonardo, Continental - Pense em Mim (Letra)"
+        val id = "youtube:7vtJAMGjKYk"
+        val overview = music.searchCatalog(query, MusicSearchCategory.ALL)
+        assertTrue("Todo debe mostrar la versión destacada de Cereluv", overview.videos.take(3).any { it.id == id })
+        val filtered = music.searchCatalog(query, MusicSearchCategory.VIDEOS)
+        val video = filtered.videos.first { it.id == id }
+        assertEquals("Cereluv", video.sourceChannel)
+        music.openDownload(video.url).use { audio ->
+            assertTrue(audio.isSuccessful)
+            assertTrue(audio.header("Content-Type").orEmpty().startsWith("audio/"))
+            assertTrue(checkNotNull(audio.body).byteStream().read(ByteArray(1024)) > 0)
+        }
+        println("Versión de usuario encontrada en Todo y Videos: ${video.id}, ${video.sourceChannel} — ${video.name}")
+    }
+
+    @Test fun discoverVideosReturnsOfficialVideosAndResolvesTheirAudio() {
+        assumeTrue(System.getenv("TASKLY_MUSIC_DISCOVER_LIVE_TEST") == "1")
+        val http = OkHttpClient.Builder().callTimeout(25, TimeUnit.SECONDS).build()
+        val music = OnlineMusicRepository(http)
+        val query = "Metallica"
+        val summary = music.searchCatalog(query, MusicSearchCategory.ALL)
+        assertTrue("Todo debe mostrar videos musicales", summary.videos.isNotEmpty())
+        val first = music.searchCatalog(query, MusicSearchCategory.VIDEOS)
+        assertTrue(first.tracks.isEmpty())
+        assertTrue(first.entries.isEmpty())
+        val video = first.videos.first { it.name.contains("Nothing Else Matters", ignoreCase = true) }
+        val next = music.searchCatalog(query, MusicSearchCategory.VIDEOS, checkNotNull(first.next))
+        assertTrue("La siguiente página debe aportar videos nuevos", next.videos.any { item ->
+            first.videos.none { it.id == item.id }
+        })
+
+        val soda = music.searchCatalog("Soda Stereo De música ligera", MusicSearchCategory.VIDEOS)
+        assertTrue(soda.videos.any { it.name.contains("De Música Ligera", ignoreCase = true) })
+
+        val stream = music.resolve(video.url)
+        val request = Request.Builder().url(stream.url).header("Range", "bytes=0-1023")
+        stream.headers.forEach { (name, value) -> request.header(name, value) }
+        http.newCall(request.build()).execute().use { audio ->
+            assertTrue("El videoclip debe entregar audio HTTP, recibido ${audio.code}", audio.isSuccessful)
+            assertTrue(audio.header("Content-Type").orEmpty().startsWith("audio/"))
+            assertTrue(checkNotNull(audio.body).byteStream().read(ByteArray(1024)) > 0)
+            println("Videos musicales: Todo=${summary.videos.size}; Metallica=${first.videos.size} + ${next.videos.size}; " +
+                "Soda Stereo=${soda.videos.size}; ${video.name}: HTTP ${audio.code} ${audio.header("Content-Type")}.")
+        }
+    }
+
+    @Test fun discoverSearchReturnsRealCategoriesAndOpensTheirDetails() {
+        assumeTrue(System.getenv("TASKLY_MUSIC_DISCOVER_LIVE_TEST") == "1")
+        val music = OnlineMusicRepository(OkHttpClient.Builder().callTimeout(25, TimeUnit.SECONDS).build())
+        val query = "Metallica"
+        val overview = music.searchCatalog(query, MusicSearchCategory.ALL)
+        assertTrue("Todo debe incluir canciones", overview.tracks.isNotEmpty())
+        val entries = overview.entries.groupBy { it.searchCategory() }
+        for (category in listOf(MusicSearchCategory.ARTISTS, MusicSearchCategory.ALBUMS, MusicSearchCategory.PLAYLISTS)) {
+            assertTrue("Todo debe incluir ${category.label}", entries[category].orEmpty().isNotEmpty())
+        }
+        val songs = music.search(query)
+        assertTrue("Canciones debe devolver pistas del artista", songs.tracks.any { it.artist.contains(query, true) })
+        val artists = music.searchCatalog(query, MusicSearchCategory.ARTISTS)
+        val artist = artists.entries.first { it.title.equals(query, ignoreCase = true) }
+        val artistPage = music.artist(artist)
+        val artistTracks = artistPage.flatMap { it.tracks }
+        val artistAlbums = artistPage.flatMap { it.collections }
+        assertTrue("La ficha del artista debe mostrar sus canciones", artistTracks.isNotEmpty())
+        assertTrue("La ficha del artista debe mostrar sus álbumes", artistAlbums.isNotEmpty())
+
+        val albums = music.searchCatalog(query, MusicSearchCategory.ALBUMS)
+        val album = albums.entries.first { it.albumArtist.contains(query, true) }
+        assertTrue("El álbum debe abrir con sus canciones", music.moodCollectionTracks(album).isNotEmpty())
+        val nextAlbumPage = music.searchCatalog(query, MusicSearchCategory.ALBUMS, checkNotNull(albums.next))
+        assertTrue("Cargar más álbumes debe agregar resultados", nextAlbumPage.entries.any { it !in albums.entries })
+
+        val lists = music.searchCatalog(query, MusicSearchCategory.PLAYLISTS)
+        val playlist = lists.entries.first()
+        assertTrue("La lista pública debe abrir con sus canciones", music.fullPlaylistTracks(playlist.browseId, playlist.thumbnailUrl).isNotEmpty())
+        val nextListPage = music.searchCatalog(query, MusicSearchCategory.PLAYLISTS, checkNotNull(lists.next))
+        assertTrue("Cargar más listas debe agregar resultados", nextListPage.entries.any { it !in lists.entries })
+
+        val accented = music.searchCatalog("Café Tacvba", MusicSearchCategory.ARTISTS)
+        assertTrue("La consulta con tilde debe identificar al artista", accented.entries.any { it.title.contains("Tacvba", true) })
+        println("Descubrir $query: Todo=${overview.tracks.size} canciones, ${entries.mapValues { it.value.size }}; " +
+            "filtros=${songs.tracks.size} canciones, ${artists.entries.size} artistas, " +
+            "${albums.entries.size} álbumes (+${nextAlbumPage.entries.size}), ${lists.entries.size} listas (+${nextListPage.entries.size}); " +
+            "fichas abiertas: ${artist.title}, ${album.title}, ${playlist.title}; tilde: ${accented.entries.first().title}.")
+    }
+
     @Test fun fullPlaylistFollowsTheProviderContinuation() {
         assumeTrue(System.getenv("TASKLY_MUSIC_COPY_LIVE_TEST") == "1")
         val repository = OnlineMusicRepository(OkHttpClient.Builder().build())

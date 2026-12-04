@@ -103,7 +103,7 @@ internal fun JsonObject?.artistNames(): String = this?.objects("runs").orEmpty()
     run.string("text")?.trim()?.takeIf { type == "MUSIC_PAGE_TYPE_ARTIST" && it.isNotEmpty() }
 }.distinct().joinToString(", ")
 
-private fun durationSeconds(text: String): Int {
+internal fun durationSeconds(text: String): Int {
     val parts = text.split(':')
     if (parts.size !in 2..3) return 0
     val values = parts.map { it.toLongOrNull()?.takeIf { value -> value in 0..Int.MAX_VALUE } ?: return 0 }

@@ -27,7 +27,11 @@ import javax.inject.Inject
 class MusicMoodPageViewModel @Inject constructor(
     savedState: SavedStateHandle, private val music: OnlineMusicRepository
 ) : ViewModel() {
-    internal val option = MusicMoodOption(savedState.get<String>("title").orEmpty(), checkNotNull(savedState["params"]))
+    internal val title = savedState.get<String>("title").orEmpty()
+    private val params = savedState.get<String>("params")
+    internal val artist = savedState.get<String>("artistId")?.let { id ->
+        MusicMoodCollection(id, title, "", savedState.get<String>("cover").orEmpty())
+    }
     private val _shelves = MutableStateFlow<Result<List<MusicMoodShelf>>?>(null)
     internal val shelves = _shelves.asStateFlow()
 
@@ -38,7 +42,12 @@ class MusicMoodPageViewModel @Inject constructor(
     private fun load() {
         _shelves.value = null
         viewModelScope.launch {
-            _shelves.value = catalogResult { withContext(Dispatchers.IO) { music.moodShelves(option) } }
+            _shelves.value = catalogResult {
+                withContext(Dispatchers.IO) {
+                    if (artist != null) music.artist(artist)
+                    else music.moodShelves(MusicMoodOption(title, checkNotNull(params)))
+                }
+            }
         }
     }
 }

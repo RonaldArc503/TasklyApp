@@ -185,7 +185,7 @@ internal fun MusicScreen(
                     audioController.playDj(sourceQueue, seed, requestedOpening = opening, stationTheme = station)
                     cancelDjSearch()
                 }
-            }, onOpenPlaylist = onOpenPlaylist)
+            }, onOpenPlaylist = onOpenPlaylist, onOpenCatalog = onOpenCatalog)
         return
     }
     val isHome = selectedSection == MusicSection.HOME

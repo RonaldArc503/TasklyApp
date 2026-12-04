@@ -45,6 +45,8 @@ import coil.compose.AsyncImage
 import com.ronaldcolocho.taskly.audio.AudioPlayerController
 import com.ronaldcolocho.taskly.domain.model.MediaDownloadState
 import com.ronaldcolocho.taskly.domain.model.MusicTrack
+import com.ronaldcolocho.taskly.domain.model.MusicMoodCollection
+import com.ronaldcolocho.taskly.domain.model.MusicSearchCategory
 import com.ronaldcolocho.taskly.ui.theme.BricolageGrotesque
 import com.ronaldcolocho.taskly.ui.theme.ChatFont
 import kotlinx.coroutines.isActive
@@ -109,7 +111,8 @@ internal fun MusicDiscoverScreen(
     djQuery: String? = null,
     onDjSong: ((MusicTrack, List<MusicTrack>) -> Unit)? = null,
     trackActions: MusicTrackActionsViewModel = hiltViewModel(),
-    onOpenPlaylist: ((String) -> Unit)? = null
+    onOpenPlaylist: ((String) -> Unit)? = null,
+    onOpenCatalog: (MusicMoodCollection) -> Unit = {}
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val favorites by viewModel.favorites.collectAsStateWithLifecycle()
@@ -123,7 +126,8 @@ internal fun MusicDiscoverScreen(
     val usesDiscoverTab = !queuePicker
     val selectingDjSong = onDjSong != null
     val runSearch: (String) -> Unit = { query ->
-        if (usesDiscoverTab) viewModel.searchLive(query, immediately = true) else viewModel.searchDirect(query)
+        if (usesDiscoverTab) viewModel.searchLive(query, immediately = true, catalogSearch = !selectingDjSong)
+        else viewModel.searchDirect(query)
     }
 
     val voiceLauncher = rememberLauncherForActivityResult(
@@ -174,7 +178,7 @@ internal fun MusicDiscoverScreen(
                     ) state.tracks else emptyList()
                     onDjSong(track, stationResults)
                 } else if (isPlayingTrack) controller.toggleCurrent()
-                else playTracks(controller, state.tracks, track)
+                else playTracks(controller, if (track in state.videos) state.videos else state.tracks, track)
             },
             onFavorite = { viewModel.favorite(track, track.id !in favorites) },
             onPlaylist = { playlistTrack = track },
@@ -196,15 +200,13 @@ internal fun MusicDiscoverScreen(
         val screenScope = rememberCoroutineScope()
         LaunchedEffect(viewModel, djQuery, selectingDjSong) {
             val restored = viewModel.state.value
-            if (restored.selectedCategory == MusicSearchCategory.ALBUMS ||
-                (selectingDjSong && restored.selectedCategory == MusicSearchCategory.PLAYLISTS)
-            ) {
+            if (selectingDjSong && restored.selectedCategory != MusicSearchCategory.SONGS) {
                 viewModel.selectCategory(MusicSearchCategory.ALL)
             }
-            if (!djQuery.isNullOrBlank() && (restored.query.trim() != djQuery || restored.searchedQuery != djQuery)) {
+            if (!djQuery.isNullOrBlank()) {
                 viewModel.searchDirect(djQuery)
-            } else if (restored.query.isNotBlank() && restored.searchedQuery != restored.query.trim() && restored.error == null) {
-                viewModel.searchLive(restored.query)
+            } else if (restored.query.isNotBlank() && restored.error == null) {
+                viewModel.searchLive(restored.query, catalogSearch = !selectingDjSong)
             }
         }
         val playlists by viewModel.discoverPlaylists.collectAsStateWithLifecycle()
@@ -214,18 +216,21 @@ internal fun MusicDiscoverScreen(
             selectingDjSong = selectingDjSong,
             snackbar = snackbar,
             onBack = onBack,
-            onQueryChange = { viewModel.searchLive(it) },
+            onQueryChange = { viewModel.searchLive(it, catalogSearch = !selectingDjSong) },
             onSearch = runSearch,
             onVoiceSearch = launchVoiceSearch,
-            onCategory = viewModel::selectCategory,
+            onCategory = { viewModel.selectCategory(it, catalogSearch = !selectingDjSong) },
             onClearRecents = viewModel::clearRecentSearches,
             onRemoveRecent = viewModel::removeRecentSearch,
-            onLoadMore = { viewModel.search(more = true) },
+            onLoadMore = { viewModel.search(more = true, catalogSearch = !selectingDjSong) },
             onRetry = {
-                if (state.hasMore && state.searchedQuery == state.query.trim()) viewModel.search(more = true)
+                if (state.hasMore && state.searchedQuery == state.query.trim()) {
+                    viewModel.search(more = true, catalogSearch = !selectingDjSong)
+                }
                 else runSearch(state.query)
             },
             onOpenPlaylist = { onOpenPlaylist?.invoke(it) },
+            onOpenCatalog = onOpenCatalog,
             onPlayTrend = { card ->
                 viewModel.searchLive(card.searchQuery, immediately = true) { tracks ->
                     val song = tracks.firstOrNull {
@@ -251,15 +256,9 @@ internal fun MusicDiscoverScreen(
 
     val shimmerBrush = rememberShimmerBrush()
 
-    val legacyCategory = state.selectedCategory.takeUnless { it == MusicSearchCategory.PLAYLISTS } ?: MusicSearchCategory.ALL
+    val legacyCategory = state.selectedCategory
     val filteredTracks = remember(state.tracks, legacyCategory) {
-        when (legacyCategory) {
-            MusicSearchCategory.ALL -> state.tracks
-            MusicSearchCategory.SONGS -> state.tracks
-            MusicSearchCategory.ARTISTS -> state.tracks.filter { it.artist.isNotBlank() }
-            MusicSearchCategory.ALBUMS -> state.tracks
-            MusicSearchCategory.PLAYLISTS -> state.tracks
-        }
+        if (legacyCategory == MusicSearchCategory.ARTISTS) state.tracks.filter { it.artist.isNotBlank() } else state.tracks
     }
 
     Scaffold(
@@ -496,7 +495,7 @@ internal fun MusicDiscoverScreen(
                 item {
                     CategoryFilterChips(
                         selected = legacyCategory,
-                        onSelect = viewModel::selectCategory
+                    onSelect = { viewModel.selectCategory(it) }
                     )
                 }
 
@@ -683,7 +682,8 @@ private fun CategoryFilterChips(
         contentPadding = PaddingValues(horizontal = 20.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        items(MusicSearchCategory.entries.filterNot { it == MusicSearchCategory.PLAYLISTS }, key = { it.name }) { category ->
+        items(MusicSearchCategory.entries.filterNot { it == MusicSearchCategory.PLAYLISTS || it == MusicSearchCategory.VIDEOS },
+            key = { it.name }) { category ->
             val isSelected = category == selected
             Box(
                 modifier = Modifier
@@ -800,10 +800,11 @@ private fun MusicDiscoverRow(
                 val duration = track.durationSeconds.takeIf { it > 0 }?.let {
                     "${it / 60}:${(it % 60).toString().padStart(2, '0')}"
                 }
+                val credit = track.artist.ifBlank { track.sourceChannel }
                 val subtitle = if (isCurrentTrack) {
-                    "${track.artist.ifBlank { "Taskly" }} · Reproduciendo"
+                    "${credit.ifBlank { "Taskly" }} · Reproduciendo"
                 } else {
-                    listOfNotNull(track.artist.takeIf { it.isNotBlank() }, duration).joinToString(" · ")
+                    listOfNotNull(credit.takeIf { it.isNotBlank() }, duration).joinToString(" · ")
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(

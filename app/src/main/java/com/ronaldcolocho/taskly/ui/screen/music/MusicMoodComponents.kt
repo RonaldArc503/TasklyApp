@@ -11,12 +11,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -31,6 +33,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -38,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
 import com.ronaldcolocho.taskly.audio.AudioPlayerController
 import com.ronaldcolocho.taskly.domain.model.MusicMoodCollection
 import com.ronaldcolocho.taskly.domain.model.MusicMoodGroup
@@ -106,15 +110,21 @@ internal fun MusicMoodScreen(
         Row(Modifier.fillMaxWidth().statusBarsPadding().padding(start = 8.dp),
             verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Volver", tint = colors.text) }
-            MusicHomeHeading(viewModel.option.title, colors, "Reintentar".takeIf { result?.isFailure == true }, viewModel::retry)
+            MusicHomeHeading(viewModel.title, colors, "Reintentar".takeIf { result?.isFailure == true }, viewModel::retry)
         }
         LazyColumn(state = rememberLazyListState(), contentPadding = PaddingValues(bottom = 20.dp),
             modifier = Modifier.testTag("music_catalog_collection")) {
+            val portrait = viewModel.artist?.thumbnailUrl.orEmpty()
+            if (portrait.isNotBlank()) item("artist_portrait") {
+                AsyncImage(portrait, null, Modifier.padding(start = 18.dp, top = 8.dp, bottom = 12.dp)
+                    .size(104.dp).clip(CircleShape), contentScale = ContentScale.Crop)
+            }
             if (shelves.isEmpty()) item("category_status") {
                 when {
                     result == null -> MusicCatalogProgress(colors)
-                    result?.isFailure == true -> MusicCatalogMessage("No se pudo cargar la colección.", colors)
-                    else -> MusicCatalogMessage("No hay contenido disponible para esta categoría.", colors)
+                    result?.isFailure == true -> MusicCatalogMessage(
+                        if (viewModel.artist != null) "No se pudo cargar el artista." else "No se pudo cargar la colección.", colors)
+                    else -> MusicCatalogMessage("No hay contenido disponible.", colors)
                 }
             }
             shelves.forEachIndexed { index, shelf ->
@@ -122,7 +132,7 @@ internal fun MusicMoodScreen(
                     MusicHomeSongShelf(shelf.title, shelf.tracks, player.currentTrack?.id, colors,
                         onTrack = { song ->
                             playTracks(controller, shelf.tracks, song, allowRelatedAutoplay = false)
-                            onOpenPlayer(viewModel.option.title)
+                            onOpenPlayer(viewModel.title)
                         }, onNext = { controller.addToQueueNext(it.toAudioTrack()) },
                         onEnd = { controller.addToQueueEnd(it.toAudioTrack()) }, onAdd = { selectedTrack = it })
                 }
